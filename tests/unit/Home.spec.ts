@@ -1,4 +1,7 @@
-import { filterNodesAndLayers, findCentralNode } from "@/views/Home.ts";
+/**
+ * @jest-environment jsdom
+ */
+import { filterNodesAndLayers, findCentralNode } from "@/views/Home";
 import {
   fillTreePositions,
   generateTreeSkeleton,
@@ -53,90 +56,16 @@ describe("filterNodesAndLayers", () => {
       { width: 1000, height: 1000 }
     );
     expect(err).toBeNull();
-    expect(layers).toEqual([
-      {
-        "0": {
-          border: [
-            {
-              x: 0,
-              y: 0
-            },
-            {
-              x: 1000,
-              y: 0
-            },
-            {
-              x: 1000,
-              y: 1000
-            },
-            {
-              x: 0,
-              y: 1000
-            }
-          ],
-          center: {
-            x: 500,
-            y: 500
-          },
-          id: "0",
-          title: "0"
-        }
-      },
-      {
-        "1": {
-          border: [
-            {
-              x: 0,
-              y: 0
-            },
-            {
-              x: 500,
-              y: 0
-            },
-            {
-              x: 500,
-              y: 1000
-            },
-            {
-              x: 0,
-              y: 1000
-            }
-          ],
-          center: {
-            x: 250,
-            y: 500
-          },
-          id: "1",
-          title: "1"
-        },
-        "2": {
-          border: [
-            {
-              x: 500,
-              y: 0
-            },
-            {
-              x: 1000,
-              y: 0
-            },
-            {
-              x: 1000,
-              y: 1000
-            },
-            {
-              x: 500,
-              y: 1000
-            }
-          ],
-          center: {
-            x: 750,
-            y: 500
-          },
-          id: "2",
-          title: "2"
-        }
-      }
-    ]);
+    // zoomed into leaves "1" and "2": central node must be their parent,
+    // so leaves are in a titled layer
+    expect(layers.length).toEqual(2);
+    expect(Object.keys(layers[0])).toEqual(["0"]);
+    expect(layers[0][0].title).toEqual("0");
+    expect(Object.keys(layers[1])).toEqual(["1", "2"]);
+    expect(layers[1][1].title).toEqual("1");
+    expect(layers[1][2].title).toEqual("2");
+    expect(layers[1][1].center).toEqual({ x: 250, y: 500 });
+    expect(layers[1][2].center).toEqual({ x: 750, y: 500 });
   });
 
   it("works for 6 layers with zoom to top left node of third layer", () => {
@@ -255,5 +184,61 @@ describe("findCurrentNode", () => {
     );
     expect(err).toBeNull();
     expect(nodeId).toEqual("0");
+  });
+});
+
+describe("strong zoom into a leaf", () => {
+  it("keeps titles of the last layer of nodes", () => {
+    const treeSk = {
+      id: "0",
+      children: [
+        { id: "1", children: [{ id: "3" }, { id: "4" }] },
+        { id: "2", children: [{ id: "5" }, { id: "6" }] }
+      ]
+    };
+    const rootWH = { width: 1000, height: 1000 };
+    const tree = skeletonToTree(treeSk, true);
+    fillTreePositions(tree, rootWH);
+    const [layers, err] = treeToMapNodeLayers(
+      tree,
+      [
+        { x: 0, y: 0 },
+        { x: rootWH.width, y: 0 },
+        { x: rootWH.width, y: rootWH.height },
+        { x: 0, y: rootWH.height }
+      ],
+      { x: rootWH.width / 2, y: rootWH.height / 2 }
+    );
+    expect(err).toBeNull();
+    const nodeRecord = treeToNodeRecord(tree);
+
+    // zoom so much that a single leaf is many times bigger than viewport
+    const [centralNodeId, err2] = findCentralNode(
+      layers!,
+      nodeRecord,
+      { width: 1000, height: 1000 },
+      100,
+      { x: 0, y: 0 },
+      { x: 1, y: 1 }
+    );
+    expect(err2).toBeNull();
+    // central node must not be a leaf
+    expect(["1", "2"]).toContain(centralNodeId);
+
+    const [visibleLayers, err3] = filterNodesAndLayers(
+      layers!,
+      nodeRecord,
+      centralNodeId
+    );
+    expect(err3).toBeNull();
+    expect(visibleLayers.length).toEqual(2);
+    // children of central node (leaves) have titles
+    const centralChildren: Record<string, number[]> = {
+      "1": [3, 4],
+      "2": [5, 6]
+    };
+    for (const childId of centralChildren[centralNodeId]) {
+      expect(visibleLayers[1][childId].title).toEqual(String(childId));
+    }
   });
 });

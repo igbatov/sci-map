@@ -151,8 +151,14 @@ export function findCentralNode(
         nodesToCheck[child.id] = mapNode;
       }
 
+      // underFocusPointNodeId is a leaf - never make it central node,
+      // otherwise there will be no layer with titles to show.
       if (Object.keys(nodesToCheck).length === 0) {
-        return [underFocusPointNodeId, null];
+        if (nodeRecord[underFocusPointNodeId].parent == null) {
+          return [underFocusPointNodeId, null];
+        }
+        // Return its parent so the leaf and its siblings stay titled.
+        return [nodeRecord[underFocusPointNodeId].parent!.id, null];
       }
     }
   }

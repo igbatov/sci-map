@@ -68,6 +68,7 @@ import {
   EventClickNode,
   EventDraggingNode
 } from "@/components/map_layer/MapLayer";
+import { layerStyle } from "@/components/map/Map";
 import pan from "./MapPan";
 import PinLayer from "@/components/pin_layer/PinLayer.vue";
 import { printError } from "@/tools/utils";
@@ -256,76 +257,14 @@ export default defineComponent({
         ctx.emit("title-leave", { id: e.id });
       },
       mapID,
-      fontSize: (index: number): number => {
-        let size = 0;
-        let levelSizes: Record<number, number>;
-        if (isWideScreen()) {
-          levelSizes = {
-            0: 0.4,
-            1: 0.73,
-            2: 1.4,
-            3: 1.86
-          };
-        } else {
-          levelSizes = {
-            0: 1.8 * 0.4,
-            1: 1.8 * 0.73,
-            2: 1.8 * 1.4,
-            3: 1.8 * 1.86
-          };
-        }
-
-        if (props.layers!.length >= 4) {
-          size = levelSizes[index];
-        }
-        if (props.layers!.length == 3) {
-          size = levelSizes[index + 1];
-        }
-        return size;
-      },
-      fontOpacity: (index: number): number => {
-        let val = 0;
-        const levelSizes: Record<number, number> = {
-          0: 1,
-          1: 1,
-          2: 0.2,
-          3: 1
-        };
-        if (props.layers!.length >= 4) {
-          val = levelSizes[index];
-        }
-        if (props.layers!.length == 3) {
-          val = levelSizes[index + 1];
-        }
-        return val;
-      },
-      fontColor: (index: number): string => {
-        if (props.layers!.length >= 4) {
-          return `rgb(${200 - 100 * index},${200 - 100 * index},${200 -
-            100 * index})`;
-        }
-        if (props.layers!.length == 3) {
-          return `rgb(${200 - 100 * (index + 1)},${200 -
-            100 * (index + 1)},${200 - 100 * (index + 1)})`;
-        }
-        return "";
-      },
-      borderColor: (index: number): string => {
-        let color = 0;
-        const levelColors: Record<number, number> = {
-          0: 240,
-          1: 200,
-          2: 100,
-          3: 90
-        };
-        if (props.layers!.length >= 4) {
-          color = levelColors[index];
-        }
-        if (props.layers!.length == 3) {
-          color = levelColors[index + 1];
-        }
-        return `rgb(${color},${color},${color})`;
-      }
+      fontSize: (index: number): number =>
+        layerStyle(index, props.layers!.length, isWideScreen()).fontSize,
+      fontOpacity: (index: number): number =>
+        layerStyle(index, props.layers!.length, isWideScreen()).fontOpacity,
+      fontColor: (index: number): string =>
+        layerStyle(index, props.layers!.length, isWideScreen()).fontColor,
+      borderColor: (index: number): string =>
+        layerStyle(index, props.layers!.length, isWideScreen()).borderColor
     };
   }
 });
