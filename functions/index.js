@@ -25,6 +25,7 @@ const {GetOnNodeContentChange, GetOnNodeContentIDChange} = require("./change_con
 const {GetOnImageChange} = require("./change_image");
 const {GetOnCommandRestore} = require("./cmd_restore");
 const {GetOnCommandBackupIpfs} = require("./cmd_backup_ipfs");
+const {GetOnAiCheckRequest} = require("./ai_check");
 
 // because some functions on stg should behave differentially from prod env (backups, for example)
 const isProd = (process.env.GCLOUD_PROJECT === 'sci-map-1982')
@@ -43,6 +44,7 @@ exports.onPreconditionChange = GetOnPreconditionChange(firestore)
 exports.onNodePositionChange = GetOnNodePositionChange(firestore)
 exports.onNodeMapIDChange = GetOnNodeMapIDChange(firestore)
 exports.onLastSearch = GetOnLastSearch()
+exports.onAiCheckRequest = GetOnAiCheckRequest(database)
 
 // There is an advice not to use REST calls,
 // https://firebase.google.com/docs/database/usage/optimize#open-connections

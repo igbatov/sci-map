@@ -1,0 +1,158 @@
+/**
+ * @jest-environment jsdom
+ */
+import { createStore } from "vuex";
+
+const calls: string[] = [];
+let resultCallback: ((snap: any) => void) | null = null;
+
+jest.mock("@/api/api", () => ({
+  __esModule: true,
+  default: {
+    flushUpdates: async () => {
+      calls.push("flush");
+      return null;
+    },
+    requestAiCheck: async () => {
+      calls.push("request");
+      return ["req1", null];
+    },
+    subscribeDBChange: (path: string, cb: (snap: any) => void) => {
+      calls.push(`subscribe ${path}`);
+      resultCallback = cb;
+    },
+    unsubscribeDBChange: () => {
+      calls.push("unsubscribe");
+    }
+  }
+}));
+
+import { store as aiCheckStore, actions } from "@/store/ai_check";
+
+const BASE = "They produces most of the ATP.\n\nSecond paragraph.";
+const AI =
+  "They produce most of the adenosine triphosphate (ATP).\n\nSecond paragraph.";
+
+function makeStore() {
+  const saved: string[] = [];
+  const s = createStore<any>({
+    modules: {
+      aiCheck: aiCheckStore,
+      user: {
+        namespaced: true,
+        state: { user: { uid: "u1", isAnonymous: false } }
+      },
+      nodeContent: {
+        namespaced: true,
+        state: { nodeContents: { n1: { nodeID: "n1", content: BASE } } },
+        actions: {
+          setNodeContent: (
+            { state }: any,
+            v: { nodeID: string; content: string }
+          ) => {
+            state.nodeContents[v.nodeID].content = v.content;
+            saved.push(v.content);
+            return null;
+          }
+        }
+      }
+    }
+  });
+  return { s, saved };
+}
+
+function sendResult(result: any) {
+  resultCallback!({ val: () => result });
+}
+
+describe("aiCheck store", () => {
+  beforeEach(() => {
+    calls.length = 0;
+    resultCallback = null;
+  });
+
+  it("flushes pending edits before request and loads the diff", async () => {
+    const { s } = makeStore();
+    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
+    expect(calls).toEqual(["flush", "request", "subscribe ai_check/u1/result"]);
+    expect(s.state.aiCheck.status).toEqual("loading");
+
+    // result of another request is ignored
+    sendResult({
+      requestID: "old",
+      status: "done",
+      baseContent: BASE,
+      aiContent: AI
+    });
+    expect(s.state.aiCheck.status).toEqual("loading");
+
+    sendResult({
+      requestID: "req1",
+      status: "done",
+      baseContent: BASE,
+      aiContent: AI
+    });
+    expect(s.state.aiCheck.status).toEqual("ready");
+    expect(s.state.aiCheck.diff.changes.length).toEqual(2);
+  });
+
+  it("applies, reverts and applies all changes", async () => {
+    const { s, saved } = makeStore();
+    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
+    sendResult({
+      requestID: "req1",
+      status: "done",
+      baseContent: BASE,
+      aiContent: AI
+    });
+
+    await s.dispatch(`aiCheck/${actions.toggleChange}`, 1);
+    expect(saved[saved.length - 1]).toEqual(
+      "They produce most of the ATP.\n\nSecond paragraph."
+    );
+    await s.dispatch(`aiCheck/${actions.toggleChange}`, 1);
+    expect(saved[saved.length - 1]).toEqual(BASE);
+    await s.dispatch(`aiCheck/${actions.applyAll}`);
+    expect(saved[saved.length - 1]).toEqual(AI);
+    expect(s.state.aiCheck.status).toEqual("ready");
+  });
+
+  it("becomes stale when someone else changes the content", async () => {
+    const { s } = makeStore();
+    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
+    sendResult({
+      requestID: "req1",
+      status: "done",
+      baseContent: BASE,
+      aiContent: AI
+    });
+
+    await s.dispatch(`aiCheck/${actions.contentChanged}`, {
+      nodeID: "n1",
+      content: BASE
+    });
+    expect(s.state.aiCheck.status).toEqual("ready");
+    await s.dispatch(`aiCheck/${actions.contentChanged}`, {
+      nodeID: "n1",
+      content: "edited"
+    });
+    expect(s.state.aiCheck.status).toEqual("stale");
+
+    // changes cannot be applied to out of date suggestions
+    await s.dispatch(`aiCheck/${actions.toggleChange}`, 1);
+    expect(s.state.nodeContent.nodeContents.n1.content).toEqual(BASE);
+  });
+
+  it("shows backend error and closes", async () => {
+    const { s } = makeStore();
+    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
+    sendResult({ requestID: "req1", status: "error", error: "Daily limit" });
+    expect(s.state.aiCheck.status).toEqual("error");
+    expect(s.state.aiCheck.error).toEqual("Daily limit");
+    // no diff, so the content is shown read-only instead
+    expect(s.state.aiCheck.diff).toBeNull();
+
+    await s.dispatch(`aiCheck/${actions.close}`);
+    expect(s.state.aiCheck.open).toBe(false);
+  });
+});

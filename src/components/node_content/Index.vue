@@ -5,7 +5,8 @@
     :style="!isWideScreen() ? `height:${wrapperHeight}px;` : ''"
     id="contentBox"
   >
-    <div class="p-fluid">
+    <div :class="aiOpen ? $style.aiRow : ''">
+    <div :class="['p-fluid', aiOpen ? $style.aiLeftCell : '']">
       <!-- Image -->
       <TitleImage
         v-if="isWideScreen()"
@@ -18,21 +19,29 @@
         <div v-if="isWideScreen()" class="p-col-12">
           <div style="height: 240px"></div>
         </div>
-        <div class="p-col-9">
+        <div :class="isWideScreen() ? 'p-col-8' : 'p-col-10'">
           <div class="p-grid">
             <div class="p-col-12">
               <Title
                   :content="selectedNodeContent ? selectedNode.title : ''"
+                  :locked="aiOpen"
                   @content-changed="changeNodeTitle($event)"
               />
             </div>
           </div>
         </div>
+        <div v-if="isWideScreen()" :class="['p-col-2', $style.aiCheckCell]">
+          <AiCheckButton :nodeID="selectedNode.id" />
+        </div>
+        <!--
+          Subscribe button is hided for now because it should work for the full
+          children tree nodes, not for a single node like now.
         <div class="p-col-1">
           <SubscribeButton
             :nodeID="selectedNodeContent ? selectedNodeContent.nodeID : ''"
           />
         </div>
+        -->
         <div class="p-col-2">
           <PinButton />
         </div>
@@ -49,7 +58,22 @@
         <div class="p-col-12">
           <hr style="margin-top: 2rem;"/>
         </div>
-        <div class="p-col-12">
+        <div v-if="aiOpen" class="p-col-12">
+          <div :class="$style.aiLockNotice">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="5" y="11" width="14" height="10" rx="2" />
+              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+            </svg>
+            <span>Editing by hand is off while AI edits are open. Apply pieces with ←, or close AI edits to edit the text yourself.</span>
+          </div>
+          <!-- no AI edits yet (loading or AI error) - show the text read-only -->
+          <Markdown
+            v-if="!aiDiffShown"
+            :content="selectedNodeContent ? selectedNodeContent.content : ''"
+            :allowEdit="false"
+          />
+        </div>
+        <div v-else class="p-col-12">
           <Markdown
             :content="selectedNodeContent ? selectedNodeContent.content : ''"
             :allowEdit="true"
@@ -59,7 +83,18 @@
           />
         </div>
       </div>
+    </div>
+    <template v-if="aiOpen">
+      <div :class="$style.aiStripeCell"></div>
+      <div :class="$style.aiRightCell"><AiEditsHeader /></div>
+    </template>
+    </div>
 
+    <!-- Content with AI edits, row by row -->
+    <AiDiffView v-if="aiOpen" />
+
+    <div :class="aiOpen ? `${$style.aiRow} ${$style.aiRowFill}` : ''">
+    <div :class="['p-fluid', aiOpen ? $style.aiLeftCellBottom : '']">
       <hr/>
 
       <!-- 'Based on' section -->
@@ -112,6 +147,11 @@
 
       <!-- ChangeLog section -->
       <ChangeLog :node-id="selectedNode.id" />
+    </div>
+    <template v-if="aiOpen">
+      <div :class="$style.aiStripeCell"></div>
+      <div :class="$style.aiRightCell"></div>
+    </template>
     </div>
   </div>
   <div
@@ -386,7 +426,8 @@ $$`)}
 <script lang="ts">
 import { actions, useStore } from "@/store";
 import { actions as nodeContentActions } from "@/store/node_content";
-import { computed, defineComponent, useCssModule } from "vue";
+import { actions as aiCheckActions } from "@/store/ai_check";
+import { computed, defineComponent, useCssModule, watch } from "vue";
 import TextArea from "primevue/textarea";
 import SectionPreconditions from "./Preconditions.vue";
 import SectionUsedBy from "./UsedBy.vue";
@@ -398,31 +439,26 @@ import api from "@/api/api";
 import Markdown from "./Markdown.vue";
 import ChangeLog from "./ChangeLog.vue";
 import PinButton from "./PinButton.vue";
-import SubscribeButton from "./SubscribeButton.vue";
+// SubscribeButton is hidden for now, see comment in template
+// import SubscribeButton from "./SubscribeButton.vue";
 import Title from "@/components/node_content/Title.vue";
 import AddBasedOnButton from "@/components/node_content/AddBasedOnButton.vue";
 import TitleImage from "@/components/node_content/TitleImage.vue";
-import MarkdownIt from "markdown-it";
 import { isWideScreen } from "../helpers";
 import { add as textSearchAdd, SearchFieldName } from "@/tools/textsearch";
 import MenuButton from "@/components/menu/MenuButton.vue";
-const mdKatex = require('markdown-it-katex'); // eslint-disable-line
-const mdImsize = require('markdown-it-imsize'); // eslint-disable-line
-const mdVideo = require('markdown-it-block-embed'); // eslint-disable-line
-const md = new MarkdownIt();
-md.use(mdKatex, { output: "html" })
-  .use(mdImsize)
-  .use(mdVideo, {
-    containerClassName: "video-embed",
-    youtube: {
-      width: 370,
-      height: 209
-    }
-  });
+import { createMarkdown } from "@/tools/markdown";
+import AiCheckButton from "./AiCheckButton.vue";
+import AiEditsHeader from "./AiEditsHeader.vue";
+import AiDiffView from "./AiDiffView.vue";
+const md = createMarkdown();
 
 export default defineComponent({
   name: "NodeContent",
   components: {
+    AiCheckButton,
+    AiEditsHeader,
+    AiDiffView,
     MenuButton,
     TitleImage,
     AddBasedOnButton,
@@ -432,8 +468,8 @@ export default defineComponent({
     TextArea,
     SectionPreconditions,
     ChangeLog,
-    PinButton,
-    SubscribeButton
+    PinButton
+    // SubscribeButton
   },
   emits: ["select-precondition-is-on", "select-precondition-is-off"],
   props: {
@@ -487,8 +523,37 @@ export default defineComponent({
         : ""
     );
 
+    // "AI edits" sidebar is opened for the selected node
+    const aiDiffShown = computed(() => !!store.state.aiCheck.diff);
+    const aiOpen = computed(
+      () =>
+        store.state.aiCheck.open &&
+        store.state.aiCheck.nodeID === props.selectedNodeId
+    );
+    // close "AI edits" when user leaves the node or the content sidebar
+    watch(
+      () => [props.selectedNodeId, props.show],
+      () => {
+        if (store.state.aiCheck.open && (!aiOpen.value || !props.show)) {
+          store.dispatch(`aiCheck/${aiCheckActions.close}`);
+        }
+      }
+    );
+    // AI suggestions get out of date if someone else changes the content
+    watch(
+      () => (selectedNodeContent.value ? selectedNodeContent.value.content : ""),
+      content => {
+        store.dispatch(`aiCheck/${aiCheckActions.contentChanged}`, {
+          nodeID: props.selectedNodeId,
+          content
+        });
+      }
+    );
+
     let contentBoxScrollTop = 0;
     return {
+      aiOpen,
+      aiDiffShown,
       editClickBegin: () => {
         const contentBox = document.getElementById("contentBox");
         if (contentBox) {
@@ -565,9 +630,12 @@ export default defineComponent({
       },
       isWideScreen,
       wrapperClass: () => {
-        return isWideScreen()
-          ? $style.wrapperContent
-          : $style.wrapperContentMobile;
+        if (!isWideScreen()) {
+          return $style.wrapperContentMobile;
+        }
+        return aiOpen.value
+          ? `${$style.wrapperContent} ${$style.wrapperContentAi}`
+          : $style.wrapperContent;
       },
       basedOnClick: () => {
         const contentBox = document.getElementById('contentBox');
@@ -613,6 +681,65 @@ export default defineComponent({
   box-shadow: 0 0 5px rgba(0, 0, 0, 0.5);
   clip-path: inset(0px -5px 0px 0px);
   scroll-behavior: smooth;
+}
+/* "AI edits" opened: content sidebar | stripe | AI edits sidebar in one scroll container */
+.wrapperContentAi {
+  width: 64%;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.aiRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr);
+}
+.aiRowFill {
+  flex: 1 0 auto;
+}
+.aiLeftCell {
+  /* TitleImage is absolutely positioned: keep it over the content column only */
+  position: relative;
+  min-width: 0;
+  padding: 24px 24px 0;
+  background: #ffffff;
+}
+.aiLeftCellBottom {
+  min-width: 0;
+  padding: 8px 24px 24px;
+  background: #ffffff;
+}
+.aiStripeCell {
+  background: #f1f3f4;
+  border-left: 1px solid rgb(218, 220, 224);
+  border-right: 1px solid rgb(218, 220, 224);
+}
+.aiRightCell {
+  min-width: 0;
+  padding: 24px;
+  background: #fbfcfe;
+}
+.aiCheckCell {
+  display: flex;
+  justify-content: flex-end;
+}
+/* move closer to Pin button: over this cell's padding and Pin column's padding */
+.aiCheckCell > button {
+  margin-right: -16px;
+}
+.aiLockNotice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #f1f3f4;
+  font-size: 12px;
+  line-height: 18px;
+  color: #3c4043;
+}
+.aiLockNotice svg {
+  flex: none;
+  margin-top: 1px;
 }
 .title {
   font-family: "Google Sans", Roboto, Arial, sans-serif;

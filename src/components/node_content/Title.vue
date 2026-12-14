@@ -27,6 +27,11 @@ export default {
     content: {
       type: String,
       required: true
+    },
+    // editing is not allowed (for example while "AI edits" is open)
+    locked: {
+      type: Boolean,
+      default: false
     }
   },
   setup(props: any, ctx: any) {
@@ -46,6 +51,9 @@ export default {
           !store.state.user.user ||
           store.state.user.user.isAnonymous
         ) {
+          return;
+        }
+        if (val && props.locked) {
           return;
         }
         editOn.value = val;

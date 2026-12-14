@@ -410,6 +410,43 @@ export default {
   debouncedUpdate,
 
   /**
+   * flushUpdates sends postponed debouncedUpdate right now
+   */
+  async flushUpdates(): Promise<ErrorKV> {
+    const res = debouncedUpdate.flush();
+    return res ? await res : null;
+  },
+
+  /**
+   * requestAiCheck asks backend to check node content with AI.
+   * Result will appear in ai_check/{userID}/result with the same requestID.
+   * @param userID
+   * @param nodeID
+   */
+  async requestAiCheck(
+    userID: string,
+    nodeID: string
+  ): Promise<[string, ErrorKV]> {
+    const requestID = this.generateKey();
+    if (!requestID) {
+      return ["", NewErrorKV("api: cannot generate requestID", {})];
+    }
+    try {
+      await firebase
+        .database()
+        .ref(`ai_check/${userID}/request`)
+        .set({
+          nodeID,
+          requestID,
+          requestedAt: firebase.database.ServerValue.TIMESTAMP
+        });
+      return [requestID, null];
+    } catch (e) {
+      return ["", NewErrorKV("api: error in requestAiCheck", { err: e })];
+    }
+  },
+
+  /**
    * getUserSubscribePeriod
    * @param user
    */

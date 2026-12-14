@@ -1,0 +1,382 @@
+<template>
+  <div
+    ref="root"
+    :class="$style.view"
+    @mouseover="onOver"
+    @mouseleave="setHover(0)"
+  >
+    <div v-for="(row, i) in rows" :key="i" :class="$style.row" :data-row="i">
+      <div :class="[$style.left, 'ai-side']" v-html="row.left" />
+      <div
+        :class="$style.stripe"
+        :style="{ minHeight: `${stripeHeights[i] || 0}px` }"
+      >
+        <button
+          v-for="id in row.changeIds"
+          :key="id"
+          type="button"
+          :class="[
+            $style.arrow,
+            applied[id] ? $style.done : '',
+            hoverId === id ? $style.hover : ''
+          ]"
+          :style="{ top: `${positions[id] || 4}px` }"
+          :aria-label="`${applied[id] ? 'Undo' : 'Apply'} change ${id}`"
+          :title="`${applied[id] ? 'Undo' : 'Apply'} change ${id}`"
+          :disabled="status !== 'ready'"
+          @click="toggle(id)"
+          @mouseenter="setHover(id)"
+          @mouseleave="setHover(0)"
+        >
+          <svg
+            v-if="applied[id]"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5 12.5l4.5 4.5L19 7.5" />
+          </svg>
+          <svg
+            v-else
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M19 12H5M11 6l-6 6 6 6" />
+          </svg>
+        </button>
+      </div>
+      <div :class="[$style.right, 'ai-side']" v-html="row.right" />
+    </div>
+  </div>
+</template>
+
+<script lang="ts">
+import {
+  computed,
+  defineComponent,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch
+} from "vue";
+import { useStore } from "@/store";
+import {
+  actions as aiCheckActions,
+  mutations as aiCheckMutations
+} from "@/store/ai_check";
+import { createRowRenderer } from "@/tools/ai_diff";
+import { createMarkdown } from "@/tools/markdown";
+
+const md = createMarkdown();
+const BUTTON_SIZE = 44;
+const BUTTON_GAP = 4;
+
+export default defineComponent({
+  name: "AiDiffView",
+  setup() {
+    const store = useStore();
+    const aiCheck = store.state.aiCheck;
+    const root = ref<HTMLElement | null>(null);
+    const positions = ref<Record<number, number>>({});
+    const stripeHeights = ref<Record<number, number>>({});
+
+    const renderer = computed(() =>
+      aiCheck.diff ? createRowRenderer(md, aiCheck.diff) : null
+    );
+    const rows = computed(() => {
+      const render = renderer.value;
+      if (!render || !aiCheck.diff) {
+        return [];
+      }
+      return aiCheck.diff.rows.map((_, i) => render(i, aiCheck.applied));
+    });
+
+    /**
+     * Put every arrow button level with the first highlighted piece of its change
+     */
+    const layout = () => {
+      if (!root.value) {
+        return;
+      }
+      const pos: Record<number, number> = {};
+      const heights: Record<number, number> = {};
+      root.value.querySelectorAll<HTMLElement>("[data-row]").forEach(rowEl => {
+        const i = Number(rowEl.dataset.row);
+        const row = rows.value[i];
+        if (!row) {
+          return;
+        }
+        const rowTop = rowEl.getBoundingClientRect().top;
+        let prevBottom = 0;
+        for (const id of row.changeIds) {
+          let top = Infinity;
+          rowEl
+            .querySelectorAll<HTMLElement>(`[data-cid="${id}"]`)
+            .forEach(el => {
+              top = Math.min(top, el.getBoundingClientRect().top - rowTop);
+            });
+          if (!isFinite(top)) {
+            top = BUTTON_GAP;
+          }
+          // center button on the first line of the piece
+          top = Math.max(top - 12, prevBottom + BUTTON_GAP, BUTTON_GAP);
+          pos[id] = Math.round(top);
+          prevBottom = pos[id] + BUTTON_SIZE;
+        }
+        heights[i] = prevBottom ? prevBottom + BUTTON_GAP : 0;
+      });
+      // avoid re-render loop when nothing moved
+      if (JSON.stringify(pos) !== JSON.stringify(positions.value)) {
+        positions.value = pos;
+      }
+      if (JSON.stringify(heights) !== JSON.stringify(stripeHeights.value)) {
+        stripeHeights.value = heights;
+      }
+    };
+    let frame = 0;
+    const scheduleLayout = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(layout);
+    };
+
+    /**
+     * Outline both pieces of a hovered change
+     */
+    let hovered = 0;
+    const applyHover = () => {
+      if (!root.value) {
+        return;
+      }
+      root.value
+        .querySelectorAll(".ai-hover")
+        .forEach(el => el.classList.remove("ai-hover"));
+      hovered = aiCheck.hoverId;
+      if (hovered) {
+        root.value
+          .querySelectorAll(`[data-cid="${hovered}"]`)
+          .forEach(el => el.classList.add("ai-hover"));
+      }
+    };
+
+    watch(
+      rows,
+      async () => {
+        await nextTick();
+        applyHover();
+        scheduleLayout();
+      },
+      { flush: "post" }
+    );
+    watch(() => aiCheck.hoverId, applyHover);
+
+    let resizeObserver: ResizeObserver | null = null;
+    onMounted(() => {
+      if (!root.value) {
+        return;
+      }
+      // images and formulas change height after the first render
+      root.value.addEventListener("load", scheduleLayout, true);
+      resizeObserver = new ResizeObserver(scheduleLayout);
+      resizeObserver.observe(root.value);
+      scheduleLayout();
+    });
+    onBeforeUnmount(() => {
+      cancelAnimationFrame(frame);
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+      }
+      if (root.value) {
+        root.value.removeEventListener("load", scheduleLayout, true);
+      }
+    });
+
+    const setHover = (id: number) => {
+      if (aiCheck.hoverId !== id) {
+        store.commit(`aiCheck/${aiCheckMutations.SET_HOVER}`, id);
+      }
+    };
+
+    return {
+      root,
+      rows,
+      positions,
+      stripeHeights,
+      applied: computed(() => aiCheck.applied),
+      hoverId: computed(() => aiCheck.hoverId),
+      status: computed(() => aiCheck.status),
+      setHover,
+      onOver: (e: MouseEvent) => {
+        const el = (e.target as HTMLElement).closest<HTMLElement>("[data-cid]");
+        setHover(el ? Number(el.dataset.cid) : 0);
+      },
+      toggle: (id: number) =>
+        store.dispatch(`aiCheck/${aiCheckActions.toggleChange}`, id)
+    };
+  }
+});
+</script>
+
+<style module>
+.view {
+  display: flex;
+  flex-direction: column;
+}
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr);
+}
+.left {
+  background: #ffffff;
+}
+.right {
+  background: #fbfcfe;
+}
+.stripe {
+  position: relative;
+  background: #f1f3f4;
+  border-left: 1px solid #dadce0;
+  border-right: 1px solid #dadce0;
+}
+.arrow {
+  position: absolute;
+  left: 9px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 22px;
+  border: 1.5px solid #1f6fd1;
+  background: #ffffff;
+  color: #1f6fd1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.arrow.hover,
+.arrow:focus-visible {
+  background: #1f6fd1;
+  color: #ffffff;
+}
+.arrow.done {
+  border-color: #2e7d45;
+  background: #e3f1e6;
+  color: #2e7d45;
+}
+.arrow:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+</style>
+
+<style>
+@import "./mdTooltip.css";
+@import "../../../node_modules/katex/dist/katex.min.css";
+
+/* rendered markdown inside "AI edits" rows (html comes from ai_diff.ts) */
+.ai-side {
+  padding: 6px 24px;
+  color: rgb(32, 33, 36);
+  font-family: Roboto, Arial, sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+.ai-side > :first-child,
+.ai-block > :first-child {
+  margin-top: 0;
+}
+.ai-side > :last-child,
+.ai-block > :nth-last-child(2) {
+  margin-bottom: 0;
+}
+.ai-side img {
+  max-width: 100%;
+}
+.ai-side table {
+  border-spacing: 0;
+  border-collapse: collapse;
+}
+.ai-side table td,
+.ai-side table th {
+  border-top: 1px solid black;
+  padding: 0.3em;
+}
+.ai-chg {
+  border-radius: 3px;
+  padding: 1px 2px;
+}
+.ai-orig {
+  background: #fce3cc;
+  color: #7a3a06;
+  text-decoration: line-through;
+  text-decoration-color: rgba(122, 58, 6, 0.55);
+}
+.ai-applied {
+  background: #e3f1e6;
+  color: #1d5b30;
+}
+.ai-new {
+  background: #d6e6fa;
+  color: #0b4580;
+}
+.ai-new-applied {
+  background: #edf0f3;
+  color: #5f6b7a;
+}
+.ai-chg img {
+  outline: 3px solid currentColor;
+  outline-offset: -3px;
+}
+.ai-empty {
+  display: inline-block;
+  width: 0;
+  height: 1.1em;
+  padding: 0;
+  margin: 0 2px;
+  border-left: 2px solid currentColor;
+  vertical-align: text-bottom;
+}
+.ai-block {
+  display: block;
+  padding: 4px 8px;
+  margin: 2px 0;
+}
+.ai-placeholder {
+  background: transparent;
+  border: 1px dashed currentColor;
+  font-style: italic;
+  text-decoration: none;
+}
+.ai-orig.ai-hover {
+  box-shadow: 0 0 0 2px #c2620f;
+}
+.ai-applied.ai-hover {
+  box-shadow: 0 0 0 2px #2e7d45;
+}
+.ai-new.ai-hover {
+  box-shadow: 0 0 0 2px #1f6fd1;
+}
+.ai-num {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  margin-left: 1px;
+  color: #5f6368;
+  text-decoration: none;
+}
+</style>

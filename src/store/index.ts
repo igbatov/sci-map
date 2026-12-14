@@ -52,6 +52,8 @@ import {
   State as SearchResultState
 } from "./search_result";
 
+import { store as aiCheckStore, State as AiCheckState } from "./ai_check";
+
 import api from "@/api/api";
 import { initData } from "./helpers";
 import { MapNode, Point } from "@/types/graphics";
@@ -82,6 +84,7 @@ export type State = {
   zoomPan: ZoomPanState;
   nodeContent: NodeContentState;
   searchResult: SearchResultState;
+  aiCheck: AiCheckState;
 };
 
 export const actions = {
@@ -416,7 +419,8 @@ export const store = createStore<State>({
     user: userStore,
     zoomPan: zoomPanStore,
     nodeContent: nodeContentStore,
-    searchResult: searchResultStore
+    searchResult: searchResultStore,
+    aiCheck: aiCheckStore
   }
 });
 

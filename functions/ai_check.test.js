@@ -1,0 +1,182 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const axios = require("axios");
+
+// stub Anthropic SDK before anything requires it
+const anthropicCalls = [];
+let anthropicAnswer = null;
+require.cache[require.resolve("@anthropic-ai/sdk")] = {
+  id: require.resolve("@anthropic-ai/sdk"),
+  filename: require.resolve("@anthropic-ai/sdk"),
+  loaded: true,
+  exports: {
+    Anthropic: class {
+      constructor(opts) {
+        this.beta = {messages: {stream: (params) => {
+          anthropicCalls.push({opts, params});
+          return {finalMessage: async () => anthropicAnswer};
+        }}};
+      }
+    },
+  },
+};
+
+const {cleanResponse, buildUserPrompt} = require("./ai/prompt");
+const anthropic = require("./ai/providers/anthropic");
+const openai = require("./ai/providers/openai");
+const google = require("./ai/providers/google");
+const compatible = require("./ai/providers/openai_compatible");
+const ai = require("./ai");
+const config = require("./ai/config");
+const {GetOnAiCheckRequest} = require("./ai_check");
+
+const P = {apiKey: "key", model: "m", maxTokens: 100, system: "sys", prompt: "text"};
+
+let axiosCalls = [];
+let axiosAnswer = null;
+axios.post = async (url, body, opts) => {
+  axiosCalls.push({url, body, opts});
+  return {data: axiosAnswer};
+};
+
+test("cleanResponse removes code fences and article tags", () => {
+  assert.strictEqual(cleanResponse("```markdown\n# A\ntext\n```"), "# A\ntext");
+  assert.strictEqual(cleanResponse("<article>\nabc\n</article>"), "abc");
+  assert.strictEqual(cleanResponse("  plain $x$ \n"), "plain $x$");
+  assert.ok(buildUserPrompt("abc").includes("abc"));
+});
+
+test("anthropic adapter returns text and fails on refusal", async () => {
+  anthropicAnswer = {stop_reason: "end_turn", content: [{type: "text", text: "fixed"}]};
+  assert.strictEqual(await anthropic.complete({...P, effort: "medium"}), "fixed");
+  const call = anthropicCalls[anthropicCalls.length - 1];
+  assert.strictEqual(call.opts.apiKey, "key");
+  assert.strictEqual(call.params.model, "m");
+  assert.strictEqual(call.params.system, "sys");
+  assert.deepStrictEqual(call.params.output_config, {effort: "medium"});
+
+  anthropicAnswer = {stop_reason: "refusal", content: []};
+  await assert.rejects(anthropic.complete(P));
+  anthropicAnswer = {stop_reason: "max_tokens", content: [{type: "text", text: "cut"}]};
+  await assert.rejects(anthropic.complete(P));
+});
+
+test("openai adapters send chat completions request", async () => {
+  axiosCalls = [];
+  axiosAnswer = {choices: [{finish_reason: "stop", message: {content: "fixed"}}]};
+  assert.strictEqual(await openai.complete(P), "fixed");
+  assert.strictEqual(axiosCalls[0].url, "https://api.openai.com/v1/chat/completions");
+  assert.strictEqual(axiosCalls[0].body.max_completion_tokens, 100);
+  assert.strictEqual(axiosCalls[0].opts.headers.Authorization, "Bearer key");
+  assert.deepStrictEqual(axiosCalls[0].body.messages.map((m) => m.role), ["system", "user"]);
+
+  assert.strictEqual(await compatible.complete({...P, apiKey: "", baseURL: "http://h/v1/"}), "fixed");
+  assert.strictEqual(axiosCalls[1].url, "http://h/v1/chat/completions");
+  assert.strictEqual(axiosCalls[1].body.max_tokens, 100);
+  assert.strictEqual(axiosCalls[1].opts.headers.Authorization, undefined);
+
+  axiosAnswer = {choices: [{finish_reason: "length", message: {content: "cut"}}]};
+  await assert.rejects(openai.complete(P));
+});
+
+test("google adapter sends generateContent request", async () => {
+  axiosCalls = [];
+  axiosAnswer = {candidates: [{finishReason: "STOP", content: {parts: [{text: "fi"}, {text: "xed"}]}}]};
+  assert.strictEqual(await google.complete(P), "fixed");
+  assert.ok(axiosCalls[0].url.endsWith("/models/m:generateContent"));
+  assert.strictEqual(axiosCalls[0].opts.headers["x-goog-api-key"], "key");
+  assert.strictEqual(axiosCalls[0].body.generationConfig.maxOutputTokens, 100);
+});
+
+test("configured provider has a model and its secret is requested", () => {
+  const settings = config.providers[config.provider];
+  assert.ok(settings.model);
+  assert.deepStrictEqual(ai.secrets, settings.secret ? [settings.secret] : []);
+});
+
+/**
+ * fakeDB imitates the part of realtime database API used by the trigger
+ * @param {object} data path => value
+ * @return {object}
+ */
+function fakeDB(data) {
+  return {
+    data,
+    ref(path) {
+      return {
+        get: async () => ({val: () => (data[path] === undefined ? null : data[path])}),
+        set: async (v) => {
+          data[path] = v;
+        },
+        transaction: async (fn) => {
+          const v = fn(data[path] === undefined ? null : data[path]);
+          if (v === undefined) {
+            return {committed: false};
+          }
+          data[path] = v;
+          return {committed: true};
+        },
+      };
+    },
+  };
+}
+
+const run = (db, request) => GetOnAiCheckRequest(db).run(
+    {after: {val: () => request}},
+    {params: {uid: "u1"}},
+);
+
+test("trigger writes AI result for map editor", async () => {
+  const origImprove = ai.improveText;
+  ai.improveText = async (content) => content.replace("produces", "produce");
+  try {
+    const db = fakeDB({
+      "user_data/u1/map_editor": "true",
+      "node_content/n1/content": "They produces ATP.",
+    });
+    await run(db, {nodeID: "n1", requestID: "r1"});
+    const result = db.data["ai_check/u1/result"];
+    assert.strictEqual(result.status, "done");
+    assert.strictEqual(result.requestID, "r1");
+    assert.strictEqual(result.baseContent, "They produces ATP.");
+    assert.strictEqual(result.aiContent, "They produce ATP.");
+  } finally {
+    ai.improveText = origImprove;
+  }
+});
+
+test("trigger refuses non editors and enforces daily limit", async () => {
+  const origImprove = ai.improveText;
+  ai.improveText = async (content) => content;
+  try {
+    const db = fakeDB({"node_content/n1/content": "text"});
+    await run(db, {nodeID: "n1", requestID: "r1"});
+    assert.strictEqual(db.data["ai_check/u1/result"].status, "error");
+
+    db.data["user_data/u1/map_editor"] = "true";
+    const day = new Date().toISOString().slice(0, 10);
+    db.data[`ai_check/u1/usage/${day}`] = config.dailyLimitPerUser;
+    await run(db, {nodeID: "n1", requestID: "r2"});
+    assert.strictEqual(db.data["ai_check/u1/result"].status, "error");
+    assert.strictEqual(db.data["ai_check/u1/result"].requestID, "r2");
+  } finally {
+    ai.improveText = origImprove;
+  }
+});
+
+test("trigger reports AI failure as error result", async () => {
+  const origImprove = ai.improveText;
+  ai.improveText = async () => {
+    throw new Error("network");
+  };
+  try {
+    const db = fakeDB({
+      "user_data/u1/map_editor": "true",
+      "node_content/n1/content": "text",
+    });
+    await run(db, {nodeID: "n1", requestID: "r3"});
+    assert.strictEqual(db.data["ai_check/u1/result"].status, "error");
+  } finally {
+    ai.improveText = origImprove;
+  }
+});

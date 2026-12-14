@@ -8,13 +8,14 @@
     "start": "npm run shell",
     "deploy": "firebase deploy --only functions",
     "logs": "firebase functions:log",
-    "tests": "node cmd_send_digest.test.js"
+    "tests": "node cmd_send_digest.test.js && node --test ai_check.test.js"
   },
   "engines": {
     "node": "20"
   },
   "main": "index.js",
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "@sendgrid/mail": "^8.1.3",
     "aws-sdk": "^2.1618.0",
     "axios": "^1.6.8",
