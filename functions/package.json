@@ -11,7 +11,7 @@
     "tests": "node cmd_send_digest.test.js && node --test ai_check.test.js"
   },
   "engines": {
-    "node": "24"
+    "node": "22"
   },
   "main": "index.js",
   "dependencies": {
