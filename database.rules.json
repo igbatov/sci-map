@@ -51,7 +51,7 @@
         ".read": "$uid === auth.uid",
         "request": {
           ".write": "$uid === auth.uid && root.child('user_data').child(auth.uid).child('map_editor').val() === 'true'",
-          ".validate": "newData.hasChildren(['nodeID', 'requestID']) && newData.child('nodeID').isString() && newData.child('requestID').isString()"
+          ".validate": "newData.hasChildren(['nodeID', 'requestID']) && newData.child('nodeID').isString() && newData.child('requestID').isString() && (!newData.child('mode').exists() || newData.child('mode').val() === 'facts' || newData.child('mode').val() === 'language')"
         }
       }
     },

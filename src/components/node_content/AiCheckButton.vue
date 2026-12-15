@@ -4,7 +4,7 @@
     :class="[$style.button, isOn ? $style.on : '']"
     :aria-pressed="isOn"
     aria-label="AI check"
-    title="AI check"
+    title="AI check of facts and formulas"
     @click="toggle"
   >
     <svg
@@ -18,8 +18,10 @@
       stroke-linejoin="round"
       aria-hidden="true"
     >
-      <path d="M4 6h11M4 10h11M4 14h7" />
-      <path d="M13 18l2.5 2.5L21 15" />
+      <!-- "AI" drawn with strokes (does not depend on fonts) and a check mark -->
+      <path d="M2.5 15.5L6 4.5l3.5 11M3.8 11.5h4.4" />
+      <path d="M13 4.5v11M11.3 4.5h3.4M11.3 15.5h3.4" />
+      <path d="M14.5 19l2.5 2.5L22.5 16" />
     </svg>
   </button>
 </template>
@@ -59,10 +61,12 @@ export default defineComponent({
           await store.dispatch(`aiCheck/${aiCheckActions.close}`);
           return;
         }
-        await store.dispatch(
-          `aiCheck/${aiCheckActions.runCheck}`,
-          props.nodeID
-        );
+        // facts and formulas; spelling, grammar and punctuation are checked
+        // by a separate button in "AI edits" sidebar
+        await store.dispatch(`aiCheck/${aiCheckActions.runCheck}`, {
+          nodeID: props.nodeID,
+          mode: "facts"
+        });
       }
     };
   }

@@ -23,6 +23,17 @@
         </svg>
       </button>
     </div>
+    <div :class="$style.modeRow">
+      <span :class="$style.mode">{{ modeTitle }}</span>
+      <button
+        type="button"
+        :class="$style.secondary"
+        :disabled="aiCheck.status === 'loading'"
+        @click="switchMode"
+      >
+        {{ otherModeButton }}
+      </button>
+    </div>
     <p :class="$style.note">
       Suggestions are made by AI and can be wrong. Check facts before applying
       them.
@@ -111,7 +122,25 @@ export default defineComponent({
       close: () => store.dispatch(`aiCheck/${aiCheckActions.close}`),
       applyAll: () => store.dispatch(`aiCheck/${aiCheckActions.applyAll}`),
       checkAgain: () =>
-        store.dispatch(`aiCheck/${aiCheckActions.runCheck}`, aiCheck.nodeID)
+        store.dispatch(`aiCheck/${aiCheckActions.runCheck}`, {
+          nodeID: aiCheck.nodeID,
+          mode: aiCheck.mode
+        }),
+      modeTitle: computed(() =>
+        aiCheck.mode === "language"
+          ? "Spelling, grammar and punctuation"
+          : "Facts and formulas"
+      ),
+      otherModeButton: computed(() =>
+        aiCheck.mode === "language"
+          ? "Check facts and formulas"
+          : "Check spelling, grammar and punctuation"
+      ),
+      switchMode: () =>
+        store.dispatch(`aiCheck/${aiCheckActions.runCheck}`, {
+          nodeID: aiCheck.nodeID,
+          mode: aiCheck.mode === "language" ? "facts" : "language"
+        })
     };
   }
 });
@@ -123,6 +152,18 @@ export default defineComponent({
   flex-direction: column;
   gap: 12px;
   font-family: Roboto, Arial, sans-serif;
+}
+.modeRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mode {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 500;
+  color: rgb(60, 64, 67);
 }
 .titleRow {
   display: flex;

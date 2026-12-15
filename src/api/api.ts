@@ -422,10 +422,12 @@ export default {
    * Result will appear in ai_check/{userID}/result with the same requestID.
    * @param userID
    * @param nodeID
+   * @param mode "facts" - facts and formulas, "language" - spelling, grammar and punctuation
    */
   async requestAiCheck(
     userID: string,
-    nodeID: string
+    nodeID: string,
+    mode: "facts" | "language"
   ): Promise<[string, ErrorKV]> {
     const requestID = this.generateKey();
     if (!requestID) {
@@ -438,6 +440,7 @@ export default {
         .set({
           nodeID,
           requestID,
+          mode,
           requestedAt: firebase.database.ServerValue.TIMESTAMP
         });
       return [requestID, null];

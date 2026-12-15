@@ -13,8 +13,8 @@ jest.mock("@/api/api", () => ({
       calls.push("flush");
       return null;
     },
-    requestAiCheck: async () => {
-      calls.push("request");
+    requestAiCheck: async (_uid: string, _nodeID: string, mode: string) => {
+      calls.push(`request ${mode}`);
       return ["req1", null];
     },
     subscribeDBChange: (path: string, cb: (snap: any) => void) => {
@@ -73,8 +73,15 @@ describe("aiCheck store", () => {
 
   it("flushes pending edits before request and loads the diff", async () => {
     const { s } = makeStore();
-    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
-    expect(calls).toEqual(["flush", "request", "subscribe ai_check/u1/result"]);
+    await s.dispatch(`aiCheck/${actions.runCheck}`, {
+      nodeID: "n1",
+      mode: "facts"
+    });
+    expect(calls).toEqual([
+      "flush",
+      "request facts",
+      "subscribe ai_check/u1/result"
+    ]);
     expect(s.state.aiCheck.status).toEqual("loading");
 
     // result of another request is ignored
@@ -98,7 +105,10 @@ describe("aiCheck store", () => {
 
   it("applies, reverts and applies all changes", async () => {
     const { s, saved } = makeStore();
-    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
+    await s.dispatch(`aiCheck/${actions.runCheck}`, {
+      nodeID: "n1",
+      mode: "facts"
+    });
     sendResult({
       requestID: "req1",
       status: "done",
@@ -119,7 +129,10 @@ describe("aiCheck store", () => {
 
   it("applies and reverts single edits", async () => {
     const { s, saved } = makeStore();
-    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
+    await s.dispatch(`aiCheck/${actions.runCheck}`, {
+      nodeID: "n1",
+      mode: "facts"
+    });
     sendResult({
       requestID: "req1",
       status: "done",
@@ -145,7 +158,10 @@ describe("aiCheck store", () => {
 
   it("becomes stale when someone else changes the content", async () => {
     const { s } = makeStore();
-    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
+    await s.dispatch(`aiCheck/${actions.runCheck}`, {
+      nodeID: "n1",
+      mode: "facts"
+    });
     sendResult({
       requestID: "req1",
       status: "done",
@@ -169,9 +185,22 @@ describe("aiCheck store", () => {
     expect(s.state.nodeContent.nodeContents.n1.content).toEqual(BASE);
   });
 
+  it("checks spelling, grammar and punctuation separately", async () => {
+    const { s } = makeStore();
+    await s.dispatch(`aiCheck/${actions.runCheck}`, {
+      nodeID: "n1",
+      mode: "language"
+    });
+    expect(calls).toContain("request language");
+    expect(s.state.aiCheck.mode).toEqual("language");
+  });
+
   it("shows backend error and closes", async () => {
     const { s } = makeStore();
-    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
+    await s.dispatch(`aiCheck/${actions.runCheck}`, {
+      nodeID: "n1",
+      mode: "facts"
+    });
     sendResult({ requestID: "req1", status: "error", error: "Daily limit" });
     expect(s.state.aiCheck.status).toEqual("error");
     expect(s.state.aiCheck.error).toEqual("Daily limit");

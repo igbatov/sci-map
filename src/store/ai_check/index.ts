@@ -18,11 +18,15 @@ import { State as UserState } from "@/store/user";
 // stale - node content was changed by someone else, AI result is outdated
 export type AiCheckStatus = "idle" | "loading" | "ready" | "error" | "stale";
 
+// what AI checks: facts and formulas, or spelling, grammar and punctuation
+export type AiCheckMode = "facts" | "language";
+
 // what backend writes to ai_check/{userID}/result (see functions/ai_check.js)
 export type AiCheckResult = {
   requestID: string;
   nodeID: string;
   status: "running" | "done" | "error";
+  mode?: AiCheckMode;
   baseContent?: string;
   aiContent?: string;
   error?: string;
@@ -31,6 +35,7 @@ export type AiCheckResult = {
 export interface State {
   open: boolean;
   nodeID: string;
+  mode: AiCheckMode;
   requestID: string;
   status: AiCheckStatus;
   error: string;
@@ -114,6 +119,7 @@ export const store = {
   state: {
     open: false,
     nodeID: "",
+    mode: "facts",
     requestID: "",
     status: "idle",
     error: "",
@@ -126,19 +132,23 @@ export const store = {
     /**
      * runCheck asks AI to check node content and opens "AI edits" sidebar
      */
-    async [actions.runCheck](ctx: Context, nodeID: string) {
+    async [actions.runCheck](
+      ctx: Context,
+      v: { nodeID: string; mode: AiCheckMode }
+    ) {
+      const { nodeID, mode } = v;
       const { commit, state, rootState } = ctx;
       const user = rootState.user.user;
       if (!user || user.isAnonymous) {
         return;
       }
       unsubscribeResult();
-      commit(mutations.START, nodeID);
+      commit(mutations.START, { nodeID, mode });
 
       // backend checks content from DB, so send postponed edits first
       await api.flushUpdates();
 
-      const [requestID, err] = await api.requestAiCheck(user.uid, nodeID);
+      const [requestID, err] = await api.requestAiCheck(user.uid, nodeID, mode);
       if (err) {
         commit(
           mutations.SET_ERROR,
@@ -241,9 +251,10 @@ export const store = {
     }
   },
   mutations: {
-    [mutations.START](state: State, nodeID: string) {
+    [mutations.START](state: State, v: { nodeID: string; mode: AiCheckMode }) {
       state.open = true;
-      state.nodeID = nodeID;
+      state.nodeID = v.nodeID;
+      state.mode = v.mode;
       state.requestID = "";
       state.status = "loading";
       state.error = "";

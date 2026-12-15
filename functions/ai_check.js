@@ -21,6 +21,8 @@ exports.GetOnAiCheckRequest = (db) => functions
       }
       const uid = context.params.uid;
       const {nodeID, requestID} = request;
+      // what to check: "facts" (facts and formulas) or "language" (spelling, grammar, punctuation)
+      const mode = request.mode || "facts";
       const resultRef = db.ref(`ai_check/${uid}/result`);
       const fail = (error) => resultRef.set({
         requestID: requestID || "",
@@ -31,7 +33,8 @@ exports.GetOnAiCheckRequest = (db) => functions
       });
 
       if (typeof nodeID !== "string" || !nodeID ||
-          typeof requestID !== "string" || !requestID) {
+          typeof requestID !== "string" || !requestID ||
+          !ai.MODES.includes(mode)) {
         return fail("Bad request.");
       }
 
@@ -63,10 +66,10 @@ exports.GetOnAiCheckRequest = (db) => functions
       }
 
       await resultRef.set({requestID, nodeID, status: "running", startedAt: Date.now()});
-      const processCtx = {uid, nodeID, requestID, provider: config.provider};
+      const processCtx = {uid, nodeID, requestID, mode, provider: config.provider};
       logger.info("GetOnAiCheckRequest: started", processCtx);
       try {
-        const aiContent = await ai.improveText(content);
+        const aiContent = await ai.improveText(content, mode);
         if (!aiContent.trim()) {
           throw new Error("empty answer");
         }
@@ -74,6 +77,7 @@ exports.GetOnAiCheckRequest = (db) => functions
           requestID,
           nodeID,
           status: "done",
+          mode,
           baseContent: content,
           aiContent,
           finishedAt: Date.now(),

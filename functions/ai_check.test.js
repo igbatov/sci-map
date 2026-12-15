@@ -21,7 +21,7 @@ require.cache[require.resolve("@anthropic-ai/sdk")] = {
   },
 };
 
-const {cleanResponse, buildUserPrompt} = require("./ai/prompt");
+const {cleanResponse, buildUserPrompt, systemPrompt} = require("./ai/prompt");
 const anthropic = require("./ai/providers/anthropic");
 const openai = require("./ai/providers/openai");
 const google = require("./ai/providers/google");
@@ -176,6 +176,70 @@ test("trigger reports AI failure as error result", async () => {
     });
     await run(db, {nodeID: "n1", requestID: "r3"});
     assert.strictEqual(db.data["ai_check/u1/result"].status, "error");
+  } finally {
+    ai.improveText = origImprove;
+  }
+});
+
+test("facts and language checks have separate prompts", () => {
+  const facts = systemPrompt("facts");
+  const language = systemPrompt("language");
+  assert.ok(facts.includes("LaTeX formula"));
+  assert.ok(facts.includes("Do not fix spelling, grammar, punctuation"));
+  assert.ok(language.includes("Fix only spelling, grammar and punctuation"));
+  assert.ok(language.includes("do not touch formulas"));
+  // both keep markdown and answer format rules
+  for (const p of [facts, language]) {
+    assert.ok(p.includes("Keep all Markdown as it is"));
+    assert.ok(p.includes("Reply with the full corrected article"));
+  }
+  assert.throws(() => systemPrompt("style"));
+});
+
+test("improveText sends prompt of the chosen mode", async () => {
+  anthropicAnswer = {stop_reason: "end_turn", content: [{type: "text", text: "ok"}]};
+  axiosAnswer = {
+    choices: [{finish_reason: "stop", message: {content: "ok"}}],
+    candidates: [{finishReason: "STOP", content: {parts: [{text: "ok"}]}}],
+  };
+  const settings = config.providers[config.provider];
+  if (!settings.model) {
+    return; // provider is not configured
+  }
+  const lastSystem = () => {
+    if (config.provider === "anthropic") {
+      return anthropicCalls[anthropicCalls.length - 1].params.system;
+    }
+    const body = axiosCalls[axiosCalls.length - 1].body;
+    return body.messages ? body.messages[0].content : body.systemInstruction.parts[0].text;
+  };
+  await ai.improveText("text", "language");
+  assert.strictEqual(lastSystem(), systemPrompt("language"));
+  await ai.improveText("text");
+  assert.strictEqual(lastSystem(), systemPrompt("facts"));
+});
+
+test("trigger passes check mode to AI and refuses unknown modes", async () => {
+  const origImprove = ai.improveText;
+  const modes = [];
+  ai.improveText = async (content, mode) => {
+    modes.push(mode);
+    return content + " fixed";
+  };
+  try {
+    const db = fakeDB({
+      "user_data/u1/map_editor": "true",
+      "node_content/n1/content": "text",
+    });
+    await run(db, {nodeID: "n1", requestID: "r1", mode: "language"});
+    assert.strictEqual(db.data["ai_check/u1/result"].mode, "language");
+    await run(db, {nodeID: "n1", requestID: "r2"});
+    assert.strictEqual(db.data["ai_check/u1/result"].mode, "facts");
+    assert.deepStrictEqual(modes, ["language", "facts"]);
+
+    await run(db, {nodeID: "n1", requestID: "r3", mode: "style"});
+    assert.strictEqual(db.data["ai_check/u1/result"].status, "error");
+    assert.strictEqual(modes.length, 2);
   } finally {
     ai.improveText = origImprove;
   }
