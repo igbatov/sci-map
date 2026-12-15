@@ -66,7 +66,7 @@ exports.GetOnAiCheckRequest = (db) => functions
       }
 
       await resultRef.set({requestID, nodeID, status: "running", startedAt: Date.now()});
-      const processCtx = {uid, nodeID, requestID, mode, provider: config.provider};
+      const processCtx = {uid, nodeID, requestID, mode, model: ai.modelFor(mode)};
       logger.info("GetOnAiCheckRequest: started", processCtx);
       try {
         const aiContent = await ai.improveText(content, mode);

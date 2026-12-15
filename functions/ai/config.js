@@ -34,6 +34,20 @@ module.exports = {
     },
   },
 
+  // Settings of each check that differ from `providers[provider]` above.
+  // Any field can be set: model, effort, maxTokens... and even another provider
+  // (then settings of that provider are used as the base and its secret is requested too).
+  // Empty or missing values are taken from the base settings.
+  modes: {
+    // correctness of facts and formulas - needs the smartest model
+    facts: {},
+    // spelling, grammar and punctuation - a smaller, cheaper model is enough,
+    // e.g. {provider: "anthropic", model: "claude-haiku-5-5", effort: "low"}
+    language: {
+      model: "gpt-6.2-sol", // cheaper model of the provider above (empty = same as facts)
+    },
+  },
+
   // node content longer than this is not checked
   maxContentLength: 30000,
   // AI checks per user per day

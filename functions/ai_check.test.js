@@ -88,10 +88,60 @@ test("google adapter sends generateContent request", async () => {
   assert.strictEqual(axiosCalls[0].body.generationConfig.maxOutputTokens, 100);
 });
 
-test("configured provider has a model and its secret is requested", () => {
-  const settings = config.providers[config.provider];
-  assert.ok(settings.model);
-  assert.deepStrictEqual(ai.secrets, settings.secret ? [settings.secret] : []);
+test("every check has a model and secrets of all used providers are requested", () => {
+  const expected = new Set();
+  for (const mode of ai.MODES) {
+    const {providerName, settings} = ai.settingsFor(mode);
+    assert.ok(config.providers[providerName], `provider of ${mode}`);
+    assert.ok(settings.model, `model of ${mode}`);
+    if (settings.secret) {
+      expected.add(settings.secret);
+    }
+  }
+  assert.deepStrictEqual(new Set(ai.secrets), expected);
+});
+
+test("check settings override provider settings", () => {
+  const saved = config.modes;
+  try {
+    config.modes = {
+      facts: {},
+      language: {model: "small-model", effort: "low", maxTokens: ""},
+    };
+    const base = config.providers[config.provider];
+    assert.deepStrictEqual(ai.settingsFor("facts").settings, base);
+    const language = ai.settingsFor("language");
+    assert.strictEqual(language.providerName, config.provider);
+    assert.strictEqual(language.settings.model, "small-model");
+    assert.strictEqual(language.settings.effort, "low");
+    // empty value is taken from provider settings
+    assert.strictEqual(language.settings.maxTokens, base.maxTokens);
+
+    // another provider for one check
+    config.modes = {language: {provider: "anthropic", model: "claude-haiku-5-5"}};
+    const other = ai.settingsFor("language");
+    assert.strictEqual(other.providerName, "anthropic");
+    assert.strictEqual(other.settings.model, "claude-haiku-5-5");
+    assert.strictEqual(other.settings.secret, config.providers.anthropic.secret);
+    assert.strictEqual(ai.modelFor("language"), "anthropic/claude-haiku-5-5");
+  } finally {
+    config.modes = saved;
+  }
+});
+
+test("language check is sent with its own model", async () => {
+  const saved = config.modes;
+  anthropicAnswer = {stop_reason: "end_turn", content: [{type: "text", text: "ok"}]};
+  try {
+    config.modes = {language: {provider: "anthropic", model: "claude-haiku-5-5", effort: "low"}};
+    await ai.improveText("text", "language");
+    const call = anthropicCalls[anthropicCalls.length - 1];
+    assert.strictEqual(call.params.model, "claude-haiku-5-5");
+    assert.deepStrictEqual(call.params.output_config, {effort: "low"});
+    assert.strictEqual(call.params.system, systemPrompt("language"));
+  } finally {
+    config.modes = saved;
+  }
 });
 
 /**

@@ -9,10 +9,38 @@ const providers = {
   openai_compatible: require("./providers/openai_compatible"),
 };
 
-const settings = config.providers[config.provider];
+/**
+ * settingsFor returns provider and its settings for the check mode:
+ * config.providers[provider] overridden by non-empty fields of config.modes[mode]
+ * @param {string} mode
+ * @return {{providerName: string, settings: object}}
+ */
+function settingsFor(mode) {
+  const override = (config.modes && config.modes[mode]) || {};
+  const providerName = override.provider || config.provider;
+  const settings = {...config.providers[providerName]};
+  for (const [key, value] of Object.entries(override)) {
+    if (key !== "provider" && value !== "" && value !== undefined && value !== null) {
+      settings[key] = value;
+    }
+  }
+  return {providerName, settings};
+}
 
-// Firebase secrets the function needs (only the chosen provider's key)
-const secrets = settings && settings.secret ? [settings.secret] : [];
+// Firebase secrets the function needs (keys of providers used by any check)
+const secrets = [...new Set(MODES
+    .map((mode) => settingsFor(mode).settings.secret)
+    .filter(Boolean))];
+
+/**
+ * modelFor tells which provider and model check the text in the mode (for logs)
+ * @param {string} mode
+ * @return {string}
+ */
+function modelFor(mode) {
+  const {providerName, settings} = settingsFor(mode);
+  return `${providerName}/${settings.model}`;
+}
 
 /**
  * improveText asks the configured AI provider to correct node content
@@ -21,12 +49,13 @@ const secrets = settings && settings.secret ? [settings.secret] : [];
  * @return {Promise<string>} corrected markdown
  */
 async function improveText(content, mode = "facts") {
-  const provider = providers[config.provider];
-  if (!provider || !settings) {
-    throw new Error(`unknown AI provider "${config.provider}" in functions/ai/config.js`);
+  const {providerName, settings} = settingsFor(mode);
+  const provider = providers[providerName];
+  if (!provider || !config.providers[providerName]) {
+    throw new Error(`unknown AI provider "${providerName}" in functions/ai/config.js`);
   }
   if (!settings.model) {
-    throw new Error(`model of AI provider "${config.provider}" is not set in functions/ai/config.js`);
+    throw new Error(`model of AI provider "${providerName}" for "${mode}" check is not set in functions/ai/config.js`);
   }
   const text = await provider.complete({
     ...settings,
@@ -37,4 +66,4 @@ async function improveText(content, mode = "facts") {
   return cleanResponse(text);
 }
 
-module.exports = {improveText, secrets, MODES};
+module.exports = {improveText, secrets, MODES, settingsFor, modelFor};
