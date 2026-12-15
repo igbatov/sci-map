@@ -50,7 +50,8 @@
         {{
           changesCount === 0
             ? "No changes suggested"
-            : `${changesCount} changes · ${appliedCount} applied`
+            : `${changesCount} changes · ${appliedCount} applied` +
+              (partialCount ? ` · ${partialCount} partly` : "")
         }}
       </span>
       <span :class="$style.spacer" />
@@ -85,20 +86,28 @@
 import { computed, defineComponent } from "vue";
 import { useStore } from "@/store";
 import { actions as aiCheckActions } from "@/store/ai_check";
+import { ChangeState, changeState } from "@/tools/ai_diff";
 
 export default defineComponent({
   name: "AiEditsHeader",
   setup() {
     const store = useStore();
     const aiCheck = store.state.aiCheck;
+    const countChanges = (state: ChangeState) => {
+      const diff = aiCheck.diff;
+      return diff
+        ? diff.changes.filter(
+            c => changeState(diff, aiCheck.applied, c.id) === state
+          ).length
+        : 0;
+    };
     return {
       aiCheck,
       changesCount: computed(() =>
         aiCheck.diff ? aiCheck.diff.changes.length : null
       ),
-      appliedCount: computed(
-        () => Object.values(aiCheck.applied).filter(Boolean).length
-      ),
+      appliedCount: computed(() => countChanges("all")),
+      partialCount: computed(() => countChanges("partial")),
       close: () => store.dispatch(`aiCheck/${aiCheckActions.close}`),
       applyAll: () => store.dispatch(`aiCheck/${aiCheckActions.applyAll}`),
       checkAgain: () =>

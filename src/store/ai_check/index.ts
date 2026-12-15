@@ -1,7 +1,14 @@
 import { Commit, Dispatch } from "vuex";
 import firebase from "firebase/compat";
 import api from "@/api/api";
-import { AiDiff, Applied, applyChanges, computeAiDiff } from "@/tools/ai_diff";
+import {
+  AiDiff,
+  Applied,
+  applyAllEdits,
+  applyChanges,
+  computeAiDiff,
+  toggleChange
+} from "@/tools/ai_diff";
 import { createMarkdown } from "@/tools/markdown";
 import { actions as nodeContentActions } from "@/store/node_content";
 import { State as NodeContentState } from "@/store/node_content";
@@ -61,6 +68,7 @@ export const mutations = {
 export const actions = {
   runCheck: "runCheck",
   toggleChange: "toggleChange",
+  toggleEdit: "toggleEdit",
   applyAll: "applyAll",
   close: "close",
   contentChanged: "contentChanged"
@@ -169,12 +177,26 @@ export const store = {
     },
 
     /**
-     * toggleChange applies or reverts one change and saves node content
+     * toggleChange applies all edits of one change (arrow button),
+     * or reverts them if all are applied, and saves node content
      */
     async [actions.toggleChange](ctx: Context, id: number) {
+      if (!ctx.state.diff) {
+        return;
+      }
+      await saveApplied(
+        ctx,
+        toggleChange(ctx.state.diff, ctx.state.applied, id)
+      );
+    },
+
+    /**
+     * toggleEdit applies or reverts one edit (click on highlighted piece) and saves node content
+     */
+    async [actions.toggleEdit](ctx: Context, editID: number) {
       await saveApplied(ctx, {
         ...ctx.state.applied,
-        [id]: !ctx.state.applied[id]
+        [editID]: !ctx.state.applied[editID]
       });
     },
 
@@ -185,9 +207,7 @@ export const store = {
       if (!ctx.state.diff) {
         return;
       }
-      const applied: Applied = {};
-      ctx.state.diff.changes.forEach(c => (applied[c.id] = true));
-      await saveApplied(ctx, applied);
+      await saveApplied(ctx, applyAllEdits(ctx.state.diff));
     },
 
     /**

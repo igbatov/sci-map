@@ -3,6 +3,7 @@
     ref="root"
     :class="$style.view"
     @mouseover="onOver"
+    @click="onClick"
     @mouseleave="setHover(0)"
   >
     <div
@@ -22,18 +23,19 @@
           type="button"
           :class="[
             $style.arrow,
-            applied[id] ? $style.done : '',
+            states[id] === 'all' ? $style.done : '',
+            states[id] === 'partial' ? $style.partial : '',
             hoverId === id ? $style.hover : ''
           ]"
           :style="{ top: `${positions[id] || 4}px` }"
-          :aria-label="`${applied[id] ? 'Undo' : 'Apply'} change ${id}`"
-          :title="`${applied[id] ? 'Undo' : 'Apply'} change ${id}`"
+          :aria-label="buttonLabel(id)"
+          :title="buttonLabel(id)"
           :disabled="status !== 'ready'"
           :data-button-cid="id"
           @click="toggle(id)"
         >
           <svg
-            v-if="applied[id]"
+            v-if="states[id] === 'all'"
             width="18"
             height="18"
             viewBox="0 0 24 24"
@@ -82,6 +84,7 @@ import {
   actions as aiCheckActions,
   mutations as aiCheckMutations
 } from "@/store/ai_check";
+import { ChangeState, changeState } from "@/tools/ai_diff";
 import { createRowRenderer } from "@/tools/ai_diff";
 import { createMarkdown } from "@/tools/markdown";
 
@@ -101,6 +104,17 @@ export default defineComponent({
     const renderer = computed(() =>
       aiCheck.diff ? createRowRenderer(md, aiCheck.diff) : null
     );
+    // applied state of every change: none, partial (some edits applied) or all
+    const states = computed(() => {
+      const res: Record<number, ChangeState> = {};
+      const diff = aiCheck.diff;
+      if (diff) {
+        diff.changes.forEach(
+          c => (res[c.id] = changeState(diff, aiCheck.applied, c.id))
+        );
+      }
+      return res;
+    });
     const rows = computed(() => {
       const render = renderer.value;
       if (!render || !aiCheck.diff) {
@@ -161,18 +175,25 @@ export default defineComponent({
      * Outline both pieces of a hovered change
      */
     let hovered = 0;
+    // single edit under the pointer (clicking it applies/reverts only this edit)
+    let hoveredEdit = 0;
     const applyHover = () => {
       if (!root.value) {
         return;
       }
       root.value
-        .querySelectorAll(".ai-hover")
-        .forEach(el => el.classList.remove("ai-hover"));
+        .querySelectorAll(".ai-hover, .ai-edit-hover")
+        .forEach(el => el.classList.remove("ai-hover", "ai-edit-hover"));
       hovered = aiCheck.hoverId;
       if (hovered) {
         root.value
           .querySelectorAll(`[data-cid="${hovered}"]`)
           .forEach(el => el.classList.add("ai-hover"));
+      }
+      if (hoveredEdit) {
+        root.value
+          .querySelectorAll(`.ai-side [data-eid="${hoveredEdit}"]`)
+          .forEach(el => el.classList.add("ai-edit-hover"));
       }
     };
 
@@ -219,21 +240,48 @@ export default defineComponent({
       rows,
       positions,
       stripeHeights,
-      applied: computed(() => aiCheck.applied),
       hoverId: computed(() => aiCheck.hoverId),
+      states,
+      buttonLabel: (id: number) =>
+        states.value[id] === "all"
+          ? `Undo change ${id}`
+          : states.value[id] === "partial"
+          ? `Apply the rest of change ${id}`
+          : `Apply change ${id}`,
       status: computed(() => aiCheck.status),
       setHover,
       // one handler for highlighted pieces and arrow buttons: mouseover also fires
       // when pointer moves onto the icon inside a button, so the button must be found here too
       onOver: (e: MouseEvent) => {
         const target = e.target as Element;
+        // arrow button highlights all edits of its paragraph,
+        // a highlighted edit highlights only itself
         const button = target.closest<HTMLElement>("[data-button-cid]");
-        if (button) {
-          setHover(Number(button.dataset.buttonCid));
+        const el = button ? null : target.closest<HTMLElement>("[data-eid]");
+        const edit = el ? Number(el.dataset.eid) : 0;
+        const changed = edit !== hoveredEdit;
+        hoveredEdit = edit;
+        setHover(button ? Number(button.dataset.buttonCid) : 0);
+        if (changed) {
+          applyHover();
+        }
+      },
+      // click on a highlighted edit applies or reverts only this edit
+      onClick: (e: MouseEvent) => {
+        const target = e.target as Element;
+        if (target.closest("[data-button-cid]")) {
           return;
         }
-        const el = target.closest<HTMLElement>("[data-cid]");
-        setHover(el ? Number(el.dataset.cid) : 0);
+        const el = target.closest<HTMLElement>(".ai-side [data-eid]");
+        if (!el) {
+          return;
+        }
+        // links inside an edit must not be followed
+        e.preventDefault();
+        store.dispatch(
+          `aiCheck/${aiCheckActions.toggleEdit}`,
+          Number(el.dataset.eid)
+        );
       },
       toggle: (id: number) =>
         store.dispatch(`aiCheck/${aiCheckActions.toggleChange}`, id)
@@ -286,6 +334,11 @@ export default defineComponent({
 .arrow.done {
   border-color: #2e7d45;
   background: #e3f1e6;
+  color: #2e7d45;
+}
+.arrow.partial {
+  border-color: #2e7d45;
+  background: linear-gradient(90deg, #e3f1e6 50%, #ffffff 50%);
   color: #2e7d45;
 }
 .arrow:disabled {
@@ -387,6 +440,22 @@ export default defineComponent({
 }
 .ai-new.ai-hover {
   box-shadow: 0 0 0 2px #1f6fd1;
+}
+/* single edit can be clicked to apply/revert only it */
+.ai-side [data-eid] {
+  cursor: pointer;
+}
+.ai-orig.ai-edit-hover {
+  box-shadow: 0 0 0 3px #c2620f;
+  background: #f9cfa9;
+}
+.ai-applied.ai-edit-hover {
+  box-shadow: 0 0 0 3px #2e7d45;
+  background: #c9e6d0;
+}
+.ai-new.ai-edit-hover {
+  box-shadow: 0 0 0 3px #1f6fd1;
+  background: #bcd5f7;
 }
 .ai-num {
   display: inline-block;

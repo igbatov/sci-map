@@ -117,6 +117,32 @@ describe("aiCheck store", () => {
     expect(s.state.aiCheck.status).toEqual("ready");
   });
 
+  it("applies and reverts single edits", async () => {
+    const { s, saved } = makeStore();
+    await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");
+    sendResult({
+      requestID: "req1",
+      status: "done",
+      baseContent: BASE,
+      aiContent: AI
+    });
+
+    // edit 2 is "ATP" -> "adenosine triphosphate (ATP)" in the first paragraph
+    await s.dispatch(`aiCheck/${actions.toggleEdit}`, 2);
+    expect(saved[saved.length - 1]).toEqual(
+      "They produces most of the adenosine triphosphate (ATP).\n\nSecond paragraph."
+    );
+    // arrow of a partly applied paragraph applies the rest
+    await s.dispatch(`aiCheck/${actions.toggleChange}`, 1);
+    expect(saved[saved.length - 1]).toEqual(
+      "They produce most of the adenosine triphosphate (ATP).\n\nSecond paragraph."
+    );
+    await s.dispatch(`aiCheck/${actions.toggleEdit}`, 2);
+    expect(saved[saved.length - 1]).toEqual(
+      "They produce most of the ATP.\n\nSecond paragraph."
+    );
+  });
+
   it("becomes stale when someone else changes the content", async () => {
     const { s } = makeStore();
     await s.dispatch(`aiCheck/${actions.runCheck}`, "n1");

@@ -2,8 +2,11 @@
  * @jest-environment jsdom
  */
 import {
-  Change,
+  applyAllEdits,
   applyChanges,
+  changeEdits,
+  changeState,
+  toggleChange,
   computeAiDiff,
   createRowRenderer,
   normalize,
@@ -16,9 +19,7 @@ import { createMarkdown } from "@/tools/markdown";
 const md = createMarkdown();
 
 function all(diff: AiDiff): Applied {
-  const applied: Applied = {};
-  diff.changes.forEach(c => (applied[c.id] = true));
-  return applied;
+  return applyAllEdits(diff);
 }
 
 // every highlight span must be a well-formed element and every change must be visible on both sides
@@ -41,10 +42,13 @@ function checkRendered(diff: AiDiff, applied: Applied) {
 }
 
 // texts of highlighted pieces of a change
-function pieces(c: Change) {
+function pieces(diff: AiDiff, changeID: number) {
+  const edits = changeEdits(diff, changeID);
   return {
-    orig: c.origRuns.map(([s, e]) => c.origText.slice(s, e)),
-    ai: c.aiRuns.map(([s, e]) => c.aiText.slice(s, e))
+    orig: edits.flatMap(e =>
+      e.origRuns.map(([s, x]) => e.origText.slice(s, x))
+    ),
+    ai: edits.flatMap(e => e.aiRuns.map(([s, x]) => e.aiText.slice(s, x)))
   };
 }
 
@@ -106,36 +110,73 @@ describe("splitBlocks", () => {
 });
 
 describe("computeAiDiff", () => {
-  it("makes one change per paragraph with separate highlighted pieces", () => {
+  it("makes one change per paragraph made of separate edits", () => {
     const diff = check(
       "They produces most of the ATP in cells.\n\nSecond paragraph.",
       "They produce most of the adenosine triphosphate (ATP) in cells.\n\nSecond paragraph."
     );
     expect(diff.rows.map(r => r.kind)).toEqual(["modified", "equal"]);
-    expect(diff.changes.map(c => [c.origText, c.aiText])).toEqual([
-      [
-        "produces most of the ATP",
-        "produce most of the adenosine triphosphate (ATP)"
-      ]
+    expect(diff.changes.length).toEqual(1);
+    expect(diff.edits.map(e => [e.origText, e.aiText, e.change])).toEqual([
+      ["produces", "produce", 1],
+      ["ATP", "adenosine triphosphate (ATP)", 1]
     ]);
-    expect(pieces(diff.changes[0])).toEqual({
+    expect(pieces(diff, 1)).toEqual({
       orig: ["produces", "ATP"],
       ai: ["produce", "adenosine triphosphate (ATP)"]
     });
   });
 
-  it("applies only chosen paragraphs", () => {
+  it("applies whole paragraphs with the arrow", () => {
     const diff = check(
       "They produces most of the ATP in cells.\n\nIt was discoverd in 1857.",
       "They produce most of the adenosine triphosphate (ATP) in cells.\n\nIt was discovered in 1857."
     );
     expect(diff.changes.length).toEqual(2);
-    expect(applyChanges(diff, { 1: true })).toEqual(
+    const first = toggleChange(diff, {}, 1);
+    expect(applyChanges(diff, first)).toEqual(
       "They produce most of the adenosine triphosphate (ATP) in cells.\n\nIt was discoverd in 1857."
     );
-    expect(applyChanges(diff, { 2: true })).toEqual(
+    expect(applyChanges(diff, toggleChange(diff, {}, 2))).toEqual(
       "They produces most of the ATP in cells.\n\nIt was discovered in 1857."
     );
+    // second press reverts the paragraph
+    expect(applyChanges(diff, toggleChange(diff, first, 1))).toEqual(
+      "They produces most of the ATP in cells.\n\nIt was discoverd in 1857."
+    );
+  });
+
+  it("applies and reverts single edits", () => {
+    const diff = check(
+      "They produces most of the ATP in cells.",
+      "They produce most of the adenosine triphosphate (ATP) in cells."
+    );
+    expect(changeState(diff, {}, 1)).toEqual("none");
+    expect(applyChanges(diff, { 2: true })).toEqual(
+      "They produces most of the adenosine triphosphate (ATP) in cells."
+    );
+    expect(changeState(diff, { 2: true }, 1)).toEqual("partial");
+    expect(changeState(diff, { 1: true, 2: true }, 1)).toEqual("all");
+    // arrow on a partly applied paragraph applies the rest
+    expect(toggleChange(diff, { 2: true }, 1)).toEqual({ 1: true, 2: true });
+    // every edit is clickable on both sides and says what a click does
+    const render = createRowRenderer(md, diff);
+    const r = render(0, { 2: true });
+    const doc = new DOMParser().parseFromString(
+      `<div>${r.left}</div><div>${r.right}</div>`,
+      "text/html"
+    );
+    const titles = Array.from(doc.querySelectorAll("[data-eid]")).map(el => [
+      el.getAttribute("data-eid"),
+      el.getAttribute("data-cid"),
+      el.getAttribute("title")
+    ]);
+    expect(titles).toEqual([
+      ["1", "1", "Click to apply this edit"],
+      ["2", "1", "Click to undo this edit"],
+      ["1", "1", "Click to apply this edit"],
+      ["2", "1", "Click to undo this edit"]
+    ]);
   });
 
   it("aligns inserted and deleted paragraphs", () => {
@@ -157,7 +198,7 @@ describe("computeAiDiff", () => {
       "Energy is $\\Delta G = -nF\\Delta E$ here."
     );
     expect(diff.changes.length).toEqual(1);
-    expect(diff.changes[0].origText).toEqual("$\\Delta G = nF\\Delta E$");
+    expect(diff.edits[0].origText).toEqual("$\\Delta G = nF\\Delta E$");
   });
 
   it("treats display formula block as one change", () => {
@@ -174,7 +215,7 @@ describe("computeAiDiff", () => {
       "See [old link](https://a.org) and **very bold** and ![](https://x.org/a.png).",
       "See [new link](https://a.org) and **really bold** and ![](https://x.org/b.png)."
     );
-    expect(pieces(diff.changes[0]).orig).toEqual([
+    expect(pieces(diff, 1).orig).toEqual([
       "[old link](https://a.org)",
       "**very bold**",
       "![](https://x.org/a.png)"
@@ -219,9 +260,7 @@ describe("computeAiDiff", () => {
     const render = createRowRenderer(md, diff);
     const inserted = diff.rows.findIndex(r => r.kind === "inserted");
     expect(render(inserted, {}).left).toContain("AI adds a list item here");
-    const all: Applied = {};
-    diff.changes.forEach(c => (all[c.id] = true));
-    expect(applyChanges(diff, all)).toEqual(
+    expect(applyChanges(diff, applyAllEdits(diff))).toEqual(
       "- outer membrane\n- inner membrane\n- matrix\n- cristae\n\nEnd."
     );
     expect(applyChanges(diff, {})).toEqual(
