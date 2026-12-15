@@ -19,6 +19,8 @@ export type Block = {
   before: string;
   // block that cannot be diffed word by word (formula, code, image...)
   atomic: boolean;
+  // item of a top-level list (every item is a separate block with its own apply button)
+  listItem: boolean;
 };
 
 export type Doc = {
@@ -116,6 +118,7 @@ export function normalize(s: string): string {
 /**
  * splitBlocks splits markdown text into top-level blocks keeping the text between them,
  * so that joining before+src of all blocks plus tail gives the original text.
+ * Items of top-level lists are separate blocks (nested lists stay inside their item).
  */
 export function splitBlocks(md: MarkdownIt, text: string): Doc {
   const tokens = md.parse(text, {});
@@ -128,15 +131,25 @@ export function splitBlocks(md: MarkdownIt, text: string): Doc {
   const blocks: Block[] = [];
   let prevEnd = 0;
   for (const token of tokens) {
-    if (token.level !== 0 || !token.map || token.nesting === -1) {
+    if (!token.map || token.nesting === -1) {
+      continue;
+    }
+    const isList =
+      token.type === "bullet_list_open" || token.type === "ordered_list_open";
+    const listItem = token.type === "list_item_open" && token.level === 1;
+    if ((token.level !== 0 || isList) && !listItem) {
       continue;
     }
     const [firstLine, lastLine] = token.map;
     const start = lineStarts[firstLine];
-    const end =
+    let end =
       lastLine < lineStarts.length ? lineStarts[lastLine] - 1 : text.length;
     if (start < prevEnd) {
       continue;
+    }
+    // blank lines after a list item belong to the text between blocks
+    while (end > start && /\s/.test(text[end - 1])) {
+      end--;
     }
     const src = text.slice(start, end);
     blocks.push({
@@ -144,7 +157,8 @@ export function splitBlocks(md: MarkdownIt, text: string): Doc {
       before: text.slice(prevEnd, start),
       atomic:
         ATOMIC_TYPES.has(token.type) ||
-        (token.type === "paragraph_open" && MEDIA_ONLY.test(src))
+        (token.type === "paragraph_open" && MEDIA_ONLY.test(src)),
+      listItem
     });
     prevEnd = end;
   }
@@ -313,31 +327,47 @@ function diffInline(
   const startOf = (units: Unit[], from: number, src: string) =>
     from < units.length ? units[from].s : src.length;
 
-  const changes: Change[] = [];
-  for (const g of groups) {
-    const origText = text(a, g.a0, g.a1);
-    const aiText = text(b, g.b0, g.b1);
-    // whitespace-only changes are ignored
-    if (!origText.trim() && !aiText.trim()) {
-      continue;
-    }
-    const origStart = startOf(a, g.a0, orig);
-    const aiStart = startOf(b, g.b0, ai);
-    changes.push({
+  // whitespace-only changes are ignored
+  groups = groups.filter(
+    g => text(a, g.a0, g.a1).trim() || text(b, g.b0, g.b1).trim()
+  );
+  if (!groups.length) {
+    return [];
+  }
+
+  // all corrections of the block are one change (one apply button per paragraph),
+  // each corrected piece is still highlighted separately
+  const first = groups[0];
+  const last = groups[groups.length - 1];
+  const origStart = startOf(a, first.a0, orig);
+  const aiStart = startOf(b, first.b0, ai);
+  const origEnd = origStart + text(a, first.a0, last.a1).length;
+  const aiEnd = aiStart + text(b, first.b0, last.b1).length;
+  const runs = (units: Unit[], from: "a" | "b", base: number) =>
+    groups.reduce<Array<[number, number]>>((acc, g) => {
+      const [s, e] = from === "a" ? [g.a0, g.a1] : [g.b0, g.b1];
+      const groupStart = startOf(units, s, from === "a" ? orig : ai) - base;
+      return acc.concat(
+        runsOf(units, s, e, base + groupStart).map(
+          ([rs, re]) => [rs + groupStart, re + groupStart] as [number, number]
+        )
+      );
+    }, []);
+  return [
+    {
       id: nextID(),
       row,
       block: false,
       origStart,
-      origEnd: origStart + origText.length,
+      origEnd,
       aiStart,
-      aiEnd: aiStart + aiText.length,
-      origText,
-      aiText,
-      origRuns: runsOf(a, g.a0, g.a1, origStart),
-      aiRuns: runsOf(b, g.b0, g.b1, aiStart)
-    });
-  }
-  return changes;
+      aiEnd,
+      origText: orig.slice(origStart, origEnd),
+      aiText: ai.slice(aiStart, aiEnd),
+      origRuns: runs(a, "a", origStart),
+      aiRuns: runs(b, "b", aiStart)
+    }
+  ];
 }
 
 /**
@@ -531,6 +561,7 @@ export type RenderedRow = {
   left: string;
   right: string;
   changeIds: number[];
+  listItem: boolean;
 };
 
 /**
@@ -569,14 +600,26 @@ export function createRowRenderer(md: MarkdownIt, diff: AiDiff) {
       const id = changes[0].id;
       left = applied[id]
         ? wrapBlock(id, leftCls(id), md.render(x.src, envAI))
-        : placeholder(id, leftCls(id), "AI adds a paragraph here");
+        : placeholder(
+            id,
+            leftCls(id),
+            x.listItem ? "AI adds a list item here" : "AI adds a paragraph here"
+          );
       right = wrapBlock(id, rightCls(id), md.render(x.src, envAI));
     } else if (row.kind === "deleted" && o) {
       const id = changes[0].id;
       left = applied[id]
-        ? placeholder(id, leftCls(id), "Paragraph removed")
+        ? placeholder(
+            id,
+            leftCls(id),
+            o.listItem ? "List item removed" : "Paragraph removed"
+          )
         : wrapBlock(id, leftCls(id), md.render(o.src, envOrig));
-      right = placeholder(id, rightCls(id), "AI removes this paragraph");
+      right = placeholder(
+        id,
+        rightCls(id),
+        o.listItem ? "AI removes this list item" : "AI removes this paragraph"
+      );
     } else if (row.kind === "modified" && o && x) {
       if (changes[0].block) {
         const id = changes[0].id;
@@ -630,6 +673,11 @@ export function createRowRenderer(md: MarkdownIt, diff: AiDiff) {
       }
     }
 
-    return { left, right, changeIds: row.changeIds };
+    return {
+      left,
+      right,
+      changeIds: row.changeIds,
+      listItem: !!((o && o.listItem) || (x && x.listItem))
+    };
   };
 }

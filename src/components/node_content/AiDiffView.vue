@@ -5,7 +5,12 @@
     @mouseover="onOver"
     @mouseleave="setHover(0)"
   >
-    <div v-for="(row, i) in rows" :key="i" :class="$style.row" :data-row="i">
+    <div
+      v-for="(row, i) in rows"
+      :key="i"
+      :class="[$style.row, row.listItem ? 'ai-row-li' : '']"
+      :data-row="i"
+    >
       <div :class="[$style.left, 'ai-side']" v-html="row.left" />
       <div
         :class="$style.stripe"
@@ -24,9 +29,8 @@
           :aria-label="`${applied[id] ? 'Undo' : 'Apply'} change ${id}`"
           :title="`${applied[id] ? 'Undo' : 'Apply'} change ${id}`"
           :disabled="status !== 'ready'"
+          :data-button-cid="id"
           @click="toggle(id)"
-          @mouseenter="setHover(id)"
-          @mouseleave="setHover(0)"
         >
           <svg
             v-if="applied[id]"
@@ -219,8 +223,16 @@ export default defineComponent({
       hoverId: computed(() => aiCheck.hoverId),
       status: computed(() => aiCheck.status),
       setHover,
+      // one handler for highlighted pieces and arrow buttons: mouseover also fires
+      // when pointer moves onto the icon inside a button, so the button must be found here too
       onOver: (e: MouseEvent) => {
-        const el = (e.target as HTMLElement).closest<HTMLElement>("[data-cid]");
+        const target = e.target as Element;
+        const button = target.closest<HTMLElement>("[data-button-cid]");
+        if (button) {
+          setHover(Number(button.dataset.buttonCid));
+          return;
+        }
+        const el = target.closest<HTMLElement>("[data-cid]");
         setHover(el ? Number(el.dataset.cid) : 0);
       },
       toggle: (id: number) =>
@@ -303,6 +315,11 @@ export default defineComponent({
 .ai-side > :last-child,
 .ai-block > :nth-last-child(2) {
   margin-bottom: 0;
+}
+/* items of one list are separate rows - keep them close like in a list */
+.ai-row-li > .ai-side {
+  padding-top: 1px;
+  padding-bottom: 1px;
 }
 .ai-side img {
   max-width: 100%;

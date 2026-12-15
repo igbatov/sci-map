@@ -31,7 +31,7 @@ import { store as aiCheckStore, actions } from "@/store/ai_check";
 
 const BASE = "They produces most of the ATP.\n\nSecond paragraph.";
 const AI =
-  "They produce most of the adenosine triphosphate (ATP).\n\nSecond paragraph.";
+  "They produce most of the adenosine triphosphate (ATP).\n\nSecond paragraf.";
 
 function makeStore() {
   const saved: string[] = [];
@@ -108,7 +108,7 @@ describe("aiCheck store", () => {
 
     await s.dispatch(`aiCheck/${actions.toggleChange}`, 1);
     expect(saved[saved.length - 1]).toEqual(
-      "They produce most of the ATP.\n\nSecond paragraph."
+      "They produce most of the adenosine triphosphate (ATP).\n\nSecond paragraph."
     );
     await s.dispatch(`aiCheck/${actions.toggleChange}`, 1);
     expect(saved[saved.length - 1]).toEqual(BASE);

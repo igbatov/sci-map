@@ -6,7 +6,7 @@
 //   firebase functions:secrets:set ANTHROPIC_API_KEY
 // For the emulator put them into functions/.secret.local (ANTHROPIC_API_KEY=...).
 module.exports = {
-  provider: "anthropic",
+  provider: "openai",
 
   providers: {
     anthropic: {
@@ -16,7 +16,7 @@ module.exports = {
       secret: "ANTHROPIC_API_KEY",
     },
     openai: {
-      model: "", // set OpenAI model id before use
+      model: "gpt-6.3-astra", // set OpenAI model id before use
       maxTokens: 16000,
       secret: "OPENAI_API_KEY",
     },

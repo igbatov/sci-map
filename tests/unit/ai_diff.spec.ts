@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import {
+  Change,
   applyChanges,
   computeAiDiff,
   createRowRenderer,
@@ -39,6 +40,14 @@ function checkRendered(diff: AiDiff, applied: Applied) {
   });
 }
 
+// texts of highlighted pieces of a change
+function pieces(c: Change) {
+  return {
+    orig: c.origRuns.map(([s, e]) => c.origText.slice(s, e)),
+    ai: c.aiRuns.map(([s, e]) => c.aiText.slice(s, e))
+  };
+}
+
 function check(orig: string, ai: string): AiDiff {
   const diff = computeAiDiff(md, orig, ai);
   expect(applyChanges(diff, {})).toEqual(orig);
@@ -56,9 +65,34 @@ describe("splitBlocks", () => {
       "# Title",
       "para one",
       "$$\nx^2\n$$",
-      "- a\n- b"
+      "- a",
+      "- b"
+    ]);
+    expect(doc.blocks.map(b => b.listItem)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true
     ]);
     expect(doc.blocks[2].atomic).toBe(true);
+    expect(doc.blocks.map(b => b.before + b.src).join("") + doc.tail).toEqual(
+      text
+    );
+  });
+
+  it("splits lists into top-level items", () => {
+    const text =
+      "Intro\n\n1. one\n   - nested a\n   - nested b\n2. two\n\n- loose a\n\n- loose b\n\nEnd";
+    const doc = splitBlocks(md, text);
+    expect(doc.blocks.map(b => b.src)).toEqual([
+      "Intro",
+      "1. one\n   - nested a\n   - nested b",
+      "2. two",
+      "- loose a",
+      "- loose b",
+      "End"
+    ]);
     expect(doc.blocks.map(b => b.before + b.src).join("") + doc.tail).toEqual(
       text
     );
@@ -72,25 +106,35 @@ describe("splitBlocks", () => {
 });
 
 describe("computeAiDiff", () => {
-  it("finds word changes inside a paragraph", () => {
+  it("makes one change per paragraph with separate highlighted pieces", () => {
     const diff = check(
       "They produces most of the ATP in cells.\n\nSecond paragraph.",
       "They produce most of the adenosine triphosphate (ATP) in cells.\n\nSecond paragraph."
     );
     expect(diff.rows.map(r => r.kind)).toEqual(["modified", "equal"]);
     expect(diff.changes.map(c => [c.origText, c.aiText])).toEqual([
-      ["produces", "produce"],
-      ["ATP", "adenosine triphosphate (ATP)"]
+      [
+        "produces most of the ATP",
+        "produce most of the adenosine triphosphate (ATP)"
+      ]
     ]);
+    expect(pieces(diff.changes[0])).toEqual({
+      orig: ["produces", "ATP"],
+      ai: ["produce", "adenosine triphosphate (ATP)"]
+    });
   });
 
-  it("applies only chosen changes", () => {
+  it("applies only chosen paragraphs", () => {
     const diff = check(
-      "They produces most of the ATP in cells.",
-      "They produce most of the adenosine triphosphate (ATP) in cells."
+      "They produces most of the ATP in cells.\n\nIt was discoverd in 1857.",
+      "They produce most of the adenosine triphosphate (ATP) in cells.\n\nIt was discovered in 1857."
+    );
+    expect(diff.changes.length).toEqual(2);
+    expect(applyChanges(diff, { 1: true })).toEqual(
+      "They produce most of the adenosine triphosphate (ATP) in cells.\n\nIt was discoverd in 1857."
     );
     expect(applyChanges(diff, { 2: true })).toEqual(
-      "They produces most of the adenosine triphosphate (ATP) in cells."
+      "They produces most of the ATP in cells.\n\nIt was discovered in 1857."
     );
   });
 
@@ -130,25 +174,59 @@ describe("computeAiDiff", () => {
       "See [old link](https://a.org) and **very bold** and ![](https://x.org/a.png).",
       "See [new link](https://a.org) and **really bold** and ![](https://x.org/b.png)."
     );
-    expect(diff.changes.map(c => c.origText)).toEqual([
+    expect(pieces(diff.changes[0]).orig).toEqual([
       "[old link](https://a.org)",
       "**very bold**",
       "![](https://x.org/a.png)"
     ]);
   });
 
-  it("does not break lists and tables", () => {
+  it("gives every list item its own change and keeps tables whole", () => {
     const diff = check(
-      "- first item\n- secnd item\n\n| a | b |\n|---|---|\n| one | too |",
-      "- first item\n- second item\n- third item\n\n| a | b |\n|---|---|\n| one | two |"
+      "- first item\n- secnd item\n- old item\n\n| a | b |\n|---|---|\n| one | too |",
+      "- frist item\n- second item\n- third item\n\n| a | b |\n|---|---|\n| one | two |"
     );
+    expect(diff.rows.map(r => [r.kind, r.changeIds.length])).toEqual([
+      ["modified", 1],
+      ["modified", 1],
+      ["modified", 1],
+      ["modified", 1]
+    ]);
     const render = createRowRenderer(md, diff);
-    const list = render(0, {});
-    expect(list.left).toContain("<li>");
-    expect(list.right.match(/<li>/g)!.length).toEqual(3);
-    const table = render(1, {});
+    [0, 1, 2].forEach(i => {
+      const r = render(i, {});
+      expect(r.listItem).toBe(true);
+      expect(r.left).toContain("<li>");
+      expect(r.right).toContain("<li>");
+    });
+    const table = render(3, {});
+    expect(table.listItem).toBe(false);
     expect(table.left).toContain("<table>");
     expect(table.right).toContain("<table>");
+    // apply only the second item
+    expect(applyChanges(diff, { 2: true })).toEqual(
+      "- first item\n- second item\n- old item\n\n| a | b |\n|---|---|\n| one | too |"
+    );
+  });
+
+  it("adds and removes single list items", () => {
+    const diff = check(
+      "- outer membrane\n- inner membrane\n- wrong item\n\nEnd.",
+      "- outer membrane\n- inner membrane\n- matrix\n- cristae\n\nEnd."
+    );
+    const kinds = diff.rows.map(r => r.kind);
+    expect(kinds.filter(k => k !== "equal").length).toEqual(2);
+    const render = createRowRenderer(md, diff);
+    const inserted = diff.rows.findIndex(r => r.kind === "inserted");
+    expect(render(inserted, {}).left).toContain("AI adds a list item here");
+    const all: Applied = {};
+    diff.changes.forEach(c => (all[c.id] = true));
+    expect(applyChanges(diff, all)).toEqual(
+      "- outer membrane\n- inner membrane\n- matrix\n- cristae\n\nEnd."
+    );
+    expect(applyChanges(diff, {})).toEqual(
+      "- outer membrane\n- inner membrane\n- wrong item\n\nEnd."
+    );
   });
 
   it("ignores whitespace-only changes", () => {
