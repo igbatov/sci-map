@@ -19,31 +19,23 @@
         <div v-if="isWideScreen()" class="p-col-12">
           <div style="height: 240px"></div>
         </div>
-        <div :class="isWideScreen() ? 'p-col-8' : 'p-col-10'">
-          <div class="p-grid">
-            <div class="p-col-12">
-              <Title
-                  :content="selectedNodeContent ? selectedNode.title : ''"
-                  :locked="aiOpen"
-                  @content-changed="changeNodeTitle($event)"
-              />
-            </div>
-          </div>
-        </div>
-        <div v-if="isWideScreen()" :class="['p-col-2', $style.aiCheckCell]">
-          <AiCheckButton :nodeID="selectedNode.id" />
-        </div>
-        <!--
-          Subscribe button is hided for now because it should work for the full
-          children tree nodes, not for a single node like now.
-        <div class="p-col-1">
-          <SubscribeButton
-            :nodeID="selectedNodeContent ? selectedNodeContent.nodeID : ''"
-          />
-        </div>
-        -->
-        <div class="p-col-2">
+        <div :class="['p-col-12', $style.nodeActions]">
+          <AiCheckButton v-if="isWideScreen()" :nodeID="selectedNode.id" />
+          <!--
+            Subscribe button is hided for now because it should work for the full
+            children tree nodes, not for a single node like now.
+            <SubscribeButton
+              :nodeID="selectedNodeContent ? selectedNodeContent.nodeID : ''"
+            />
+          -->
           <PinButton />
+        </div>
+        <div class="p-col-12">
+          <Title
+            :content="selectedNodeContent ? selectedNode.title : ''"
+            :locked="aiOpen"
+            @content-changed="changeNodeTitle($event)"
+          />
         </div>
         <div class="p-col-4">
           <MenuButton @click="basedOnClick" width="6.7rem">
@@ -718,13 +710,9 @@ export default defineComponent({
   padding: 24px;
   background: #fbfcfe;
 }
-.aiCheckCell {
+.nodeActions {
   display: flex;
   justify-content: flex-end;
-}
-/* move closer to Pin button: over this cell's padding and Pin column's padding */
-.aiCheckCell > button {
-  margin-right: -16px;
 }
 .aiLockNotice {
   display: flex;
