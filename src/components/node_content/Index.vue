@@ -14,11 +14,15 @@
         :nodeContent="selectedNodeContent ? selectedNodeContent.content : ''"
       />
 
-      <!-- Content -->
-      <div class="p-field p-grid">
-        <div v-if="isWideScreen()" class="p-col-12">
-          <div style="height: 240px"></div>
-        </div>
+      <div v-if="isWideScreen()" style="height: 240px"></div>
+      <div
+        :class="['p-field', 'p-grid', $style.nodeHeader]"
+        :style="{
+          backgroundColor: headerColors.backgroundColor,
+          color: headerColors.color,
+          '--rating-text': headerColors.color
+        }"
+      >
         <div :class="['p-col-12', $style.nodeActions]">
           <NodeRating :nodeID="selectedNode.id">
             <AiCheckButton v-if="isWideScreen()" :nodeID="selectedNode.id" />
@@ -48,8 +52,12 @@
             <span class="p-ml-2">my comments</span>
           </MenuButton>
         </div>
+      </div>
+
+      <!-- Content -->
+      <div class="p-field p-grid">
         <div class="p-col-12">
-          <hr style="margin-top: 2rem;"/>
+          <hr style="margin-top: 0;"/>
         </div>
         <div v-if="aiOpen" class="p-col-12">
           <div :class="$style.aiLockNotice">
@@ -439,6 +447,7 @@ import Title from "@/components/node_content/Title.vue";
 import AddBasedOnButton from "@/components/node_content/AddBasedOnButton.vue";
 import TitleImage from "@/components/node_content/TitleImage.vue";
 import { isWideScreen } from "../helpers";
+import { ratingColors } from "../ratingColors";
 import { add as textSearchAdd, SearchFieldName } from "@/tools/textsearch";
 import MenuButton from "@/components/menu/MenuButton.vue";
 import { createMarkdown } from "@/tools/markdown";
@@ -547,6 +556,12 @@ export default defineComponent({
 
     let contentBoxScrollTop = 0;
     return {
+      headerColors: computed(() => {
+        const rating = store.state.nodeRating.current;
+        return ratingColors(
+          rating.nodeID === props.selectedNodeId ? rating.overall : 0
+        );
+      }),
       aiOpen,
       aiDiffShown,
       editClickBegin: () => {
@@ -712,6 +727,11 @@ export default defineComponent({
   min-width: 0;
   padding: 24px;
   background: #fbfcfe;
+}
+.wrapperContent div.nodeHeader,
+.wrapperContentMobile div.nodeHeader {
+  margin: -24px -24px 0;
+  padding: 24px calc(24px - 0.5rem) 2rem;
 }
 .nodeActions {
   container-type: inline-size;

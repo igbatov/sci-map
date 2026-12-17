@@ -81,7 +81,7 @@ export default defineComponent({
   padding: 0;
   border: 1.5px solid transparent;
   border-radius: 8px;
-  background: transparent;
+  background: white;
   color: rgb(95, 99, 104);
   display: flex;
   align-items: center;

@@ -389,7 +389,7 @@ export function getVoronoiCells(
 export function polygonFill(
   selectedNodeId: string,
   currentNodeId: string,
-  selectedNodePreconditionIds: string[]
+  selectedNodePreconditionIds?: string[]
 ): string {
   if (selectedNodeId && selectedNodeId == currentNodeId) {
     return "#f3afaf";
@@ -401,23 +401,6 @@ export function polygonFill(
     return "#62f363";
   }
   return "transparent";
-}
-
-export function polygonFillOpacity(
-  selectedNodeId: string,
-  currentNodeId: string,
-  selectedNodePreconditionIds: string[]
-): string {
-  if (selectedNodeId && selectedNodeId == currentNodeId) {
-    return "0.2";
-  }
-  if (
-    selectedNodePreconditionIds &&
-    selectedNodePreconditionIds.indexOf(currentNodeId) != -1
-  ) {
-    return "0.2";
-  }
-  return "0";
 }
 
 export function polygonToPath(polygon: Polygon): string {

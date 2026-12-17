@@ -7,11 +7,20 @@
     :id="mapID"
     style="touch-action: none;"
   >
+    <!-- Paint below all layers so even the great-grandchildren keep their borders. -->
+    <polygon
+      v-for="node in grandchildren"
+      :key="node.id"
+      :points="polygonToPath(node.border)"
+      :fill="ratingColors(ratings[node.id]).backgroundColor"
+      pointer-events="none"
+    />
     <MapLayer
       v-for="(layer, index) of layers"
       :key="index"
       :layer-id="index"
       :map-nodes="layer"
+      :ratings="grandchildren ? ratings : undefined"
       :border-color="borderColor(index)"
       :font-color="fontColor(index)"
       :font-size="fontSize(index)"
@@ -69,6 +78,9 @@ import {
   EventDraggingNode
 } from "@/components/map_layer/MapLayer";
 import { layerStyle } from "@/components/map/Map";
+import { polygonToPath } from "@/tools/graphics";
+import { ratingColors } from "../ratingColors";
+import { useMapRatings } from "./useMapRatings";
 import pan from "./MapPan";
 import PinLayer from "@/components/pin_layer/PinLayer.vue";
 import { printError } from "@/tools/utils";
@@ -225,6 +237,9 @@ export default defineComponent({
     });
 
     return {
+      ...useMapRatings(props),
+      ratingColors,
+      polygonToPath,
       svgWidth: window.innerWidth,
       svgHeight: window.innerHeight,
       visibleTitleIds: computed(() => {

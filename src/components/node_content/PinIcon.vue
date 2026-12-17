@@ -49,7 +49,12 @@ export default {
 
 <style scoped>
 .pin {
-  margin-top: 15px;
-  margin-left: 15px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: 10px 0 0 10px;
+  background: white;
+  border-radius: 8px;
 }
 </style>

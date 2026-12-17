@@ -177,7 +177,7 @@ export default defineComponent({
   grid-template-areas: var(--rating-layout, "caption actions" "rating actions");
   gap: 5px 12px;
   position: relative;
-  color: #5f6368;
+  color: var(--rating-text, #5f6368);
 }
 .caption {
   grid-area: caption;
@@ -204,7 +204,8 @@ export default defineComponent({
   display: inline-block;
 }
 .warning {
-  color: #a1360c;
+  color: var(--rating-text, #a1360c);
+  font-weight: 600;
 }
 .actions {
   grid-area: actions;
@@ -231,7 +232,7 @@ export default defineComponent({
   border-width: 0 1.5px;
   border-radius: 4px;
   background: #f0f2f5;
-  color: inherit;
+  color: #5f6368;
   font: 500 14px Roboto, Arial, sans-serif;
   cursor: pointer;
 }
@@ -260,13 +261,13 @@ export default defineComponent({
   gap: 5px;
   font-size: 16px;
   font-weight: 500;
-  color: #202124;
+  color: var(--rating-text, #202124);
 }
 .score b {
-  color: #315fe0;
+  color: var(--rating-text, #315fe0);
 }
 .score span {
-  color: #5f6368;
+  color: var(--rating-text, #5f6368);
   font-weight: 400;
 }
 .sr-only {

@@ -2,16 +2,7 @@
   <polygon
     v-for="(mapNode, i) of mapNodes"
     :key="i"
-    :stroke="borderColor"
-    :fill="polygonFill(selectedNodeId, mapNode.id, selectedNodePreconditionIds)"
-    :fill-opacity="
-      polygonFillOpacity(
-        selectedNodeId,
-        mapNode.id,
-        selectedNodePreconditionIds
-      )
-    "
-    stroke-width="2"
+    v-bind="polygonStyle(mapNode.id)"
     :points="polygonToPath(mapNode.border)"
     pointer-events="none"
   />
@@ -83,11 +74,8 @@ import {
   computed
 } from "vue";
 import { MapNode } from "@/types/graphics";
-import {
-  polygonToPath,
-  polygonFill,
-  polygonFillOpacity
-} from "@/tools/graphics";
+import { ratingColors } from "../ratingColors";
+import { polygonToPath, polygonFill } from "@/tools/graphics";
 import {
   setTitleBoxes,
   MouseDownInfo,
@@ -122,6 +110,7 @@ export default defineComponent({
       type: Object as PropType<Record<string, MapNode>>,
       required: true
     },
+    ratings: Object as PropType<Record<string, number>>,
     borderColor: {
       type: String,
       required: true
@@ -213,6 +202,23 @@ export default defineComponent({
       titleBox,
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,
+      polygonStyle: (nodeID: string) => {
+        const highlight = polygonFill(
+          props.selectedNodeId,
+          nodeID,
+          props.selectedNodePreconditionIds
+        );
+        // A tinted selection on any layer would change the rating beneath it.
+        // if (props.ratings && highlight !== "transparent") {
+        //   return { stroke: highlight, "stroke-width": 5, fill: "none" };
+        // }
+        return {
+          stroke: props.borderColor,
+          "stroke-width": 2,
+          fill: highlight,
+          "fill-opacity": 0.2
+        };
+      },
       textColor: (nodeID: string, selectedNodeId: string) => {
         if (selectedNodeId && selectedNodeId == nodeID) {
           return "#ffa500";
@@ -270,9 +276,7 @@ export default defineComponent({
 
   methods: {
     splitLines,
-    polygonToPath,
-    polygonFill,
-    polygonFillOpacity
+    polygonToPath
   }
 });
 </script>
