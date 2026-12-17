@@ -16,6 +16,27 @@
         ".write": false
       }
     },
+    "node_rating": {
+      "$nodeID": {
+        "value": {
+          ".read": true
+        },
+        "$uid": {
+          ".read": "auth !== null && auth.uid === $uid",
+          ".write": "auth !== null && auth.uid === $uid && $uid !== 'value' && root.child('user_data').child(auth.uid).child('map_editor').val() === 'true' && root.child('map').child($nodeID).exists() && newData.exists()",
+          ".validate": "newData.hasChildren(['value', 'content', 'timestamp']) && newData.child('timestamp').val() === now && (newData.child('content').val() === root.child('node_content').child($nodeID).child('content').val() || (!root.child('node_content').child($nodeID).child('content').exists() && newData.child('content').val() === ''))",
+          "value": {
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 5 && newData.val() % 1 === 0"
+          },
+          "content": {
+            ".validate": "newData.isString()"
+          },
+          "$other": {
+            ".validate": "$other === 'timestamp'"
+          }
+        }
+      }
+    },
     "node_image": {
       ".read": true,
       ".write": "auth !== null && root.child('user_data').child(auth.uid).child('map_editor').val() === 'true'",

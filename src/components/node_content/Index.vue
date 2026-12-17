@@ -20,15 +20,16 @@
           <div style="height: 240px"></div>
         </div>
         <div :class="['p-col-12', $style.nodeActions]">
-          <AiCheckButton v-if="isWideScreen()" :nodeID="selectedNode.id" />
-          <!--
-            Subscribe button is hided for now because it should work for the full
-            children tree nodes, not for a single node like now.
-            <SubscribeButton
-              :nodeID="selectedNodeContent ? selectedNodeContent.nodeID : ''"
-            />
-          -->
-          <PinButton />
+          <NodeRating :nodeID="selectedNode.id">
+            <AiCheckButton v-if="isWideScreen()" :nodeID="selectedNode.id" />
+            <!--
+              Subscribe button is hidden until it supports a node's entire subtree.
+              <SubscribeButton
+                :nodeID="selectedNodeContent ? selectedNodeContent.nodeID : ''"
+              />
+            -->
+            <PinButton />
+          </NodeRating>
         </div>
         <div class="p-col-12">
           <Title
@@ -431,6 +432,7 @@ import api from "@/api/api";
 import Markdown from "./Markdown.vue";
 import ChangeLog from "./ChangeLog.vue";
 import PinButton from "./PinButton.vue";
+import NodeRating from "./NodeRating.vue";
 // SubscribeButton is hidden for now, see comment in template
 // import SubscribeButton from "./SubscribeButton.vue";
 import Title from "@/components/node_content/Title.vue";
@@ -452,6 +454,7 @@ export default defineComponent({
     AiEditsHeader,
     AiDiffView,
     MenuButton,
+    NodeRating,
     TitleImage,
     AddBasedOnButton,
     Title,
@@ -711,8 +714,7 @@ export default defineComponent({
   background: #fbfcfe;
 }
 .nodeActions {
-  display: flex;
-  justify-content: flex-end;
+  container-type: inline-size;
 }
 .aiLockNotice {
   display: flex;

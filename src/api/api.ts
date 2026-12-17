@@ -409,6 +409,58 @@ export default {
   update,
   debouncedUpdate,
 
+  subscribeNodeRating(
+    nodeID: string,
+    uid: string,
+    onChange: (patch: {
+      mine?: number;
+      overall?: number;
+      editor?: boolean;
+    }) => void,
+    onError: () => void
+  ) {
+    const db = firebase.database();
+    const watch = (
+      path: string,
+      cb: (snap: firebase.database.DataSnapshot) => void
+    ) => {
+      const ref = db.ref(path);
+      ref.on("value", cb, onError);
+      return () => ref.off("value", cb);
+    };
+    const path = `node_rating/${nodeID}`;
+    const stops = [
+      watch(`${path}/value`, snap => onChange({ overall: snap.val() ?? 0 }))
+    ];
+    if (uid) {
+      stops.push(
+        watch(`${path}/${uid}/value`, snap =>
+          onChange({ mine: snap.val() ?? 0 })
+        ),
+        watch(`user_data/${uid}/map_editor`, snap =>
+          onChange({ editor: snap.val() === "true" })
+        )
+      );
+    }
+    return () => stops.forEach(stop => stop());
+  },
+
+  async saveNodeRating(
+    nodeID: string,
+    uid: string,
+    value: number,
+    content: string
+  ) {
+    await firebase
+      .database()
+      .ref(`node_rating/${nodeID}/${uid}`)
+      .set({
+        value,
+        content,
+        timestamp: firebase.database.ServerValue.TIMESTAMP
+      });
+  },
+
   /**
    * flushUpdates sends postponed debouncedUpdate right now
    */

@@ -53,6 +53,10 @@ import {
 } from "./search_result";
 
 import { store as aiCheckStore, State as AiCheckState } from "./ai_check";
+import {
+  store as nodeRatingStore,
+  State as NodeRatingState
+} from "./node_rating";
 
 import api from "@/api/api";
 import { initData } from "./helpers";
@@ -83,6 +87,7 @@ export type State = {
   user: UserState;
   zoomPan: ZoomPanState;
   nodeContent: NodeContentState;
+  nodeRating: NodeRatingState;
   searchResult: SearchResultState;
   aiCheck: AiCheckState;
 };
@@ -419,6 +424,7 @@ export const store = createStore<State>({
     user: userStore,
     zoomPan: zoomPanStore,
     nodeContent: nodeContentStore,
+    nodeRating: nodeRatingStore,
     searchResult: searchResultStore,
     aiCheck: aiCheckStore
   }

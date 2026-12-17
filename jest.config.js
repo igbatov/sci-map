@@ -2,6 +2,6 @@ module.exports = {
   preset: "ts-jest",
   moduleNameMapper: {
     "^@/(.*)$": "<rootDir>/src/$1",
-    "(.+)\\.js": "$1",
+    "^(\\.{1,2}/.*)\\.js$": "$1",
   },
 };
