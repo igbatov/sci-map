@@ -20,7 +20,7 @@
       :key="index"
       :layer-id="index"
       :map-nodes="layer"
-      :ratings="grandchildren ? ratings : undefined"
+      :ratings="ratings"
       :border-color="borderColor(index)"
       :font-color="fontColor(index)"
       :font-size="fontSize(index)"
@@ -70,7 +70,7 @@
 </template>
 
 <script lang="ts">
-import { computed, defineComponent, onMounted, PropType } from "vue";
+import { defineComponent, onMounted, PropType } from "vue";
 import { MapNode } from "@/types/graphics";
 import MapLayer from "@/components/map_layer/MapLayer.vue";
 import {
@@ -242,20 +242,6 @@ export default defineComponent({
       polygonToPath,
       svgWidth: window.innerWidth,
       svgHeight: window.innerHeight,
-      visibleTitleIds: computed(() => {
-        if (!props.layers) {
-          return [];
-        }
-        const ids = [];
-        for (const layer of props.layers) {
-          for (const idx in layer) {
-            if (layer[idx].title != "") {
-              ids.push(idx);
-            }
-          }
-        }
-        return ids;
-      }),
       draggingNode: (e: EventDraggingNode) => {
         ctx.emit("title-dragging", {
           id: e.nodeId,

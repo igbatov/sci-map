@@ -74,7 +74,7 @@ import {
   computed
 } from "vue";
 import { MapNode } from "@/types/graphics";
-import { ratingColors } from "../ratingColors";
+import { ratingLabelWeight } from "../ratingColors";
 import { polygonToPath, polygonFill } from "@/tools/graphics";
 import {
   setTitleBoxes,
@@ -208,10 +208,6 @@ export default defineComponent({
           nodeID,
           props.selectedNodePreconditionIds
         );
-        // A tinted selection on any layer would change the rating beneath it.
-        // if (props.ratings && highlight !== "transparent") {
-        //   return { stroke: highlight, "stroke-width": 5, fill: "none" };
-        // }
         return {
           stroke: props.borderColor,
           "stroke-width": 2,
@@ -236,14 +232,11 @@ export default defineComponent({
         return props.fontColor;
       },
       textWeight: (nodeID: string, selectedNodeId: string) => {
-        if (selectedNodeId && selectedNodeId == nodeID) {
-          return "bold";
-        }
-        if (searchResultNodeIDsMap.value[nodeID]) {
+        if (selectedNodeId !== nodeID && searchResultNodeIDsMap.value[nodeID]) {
           return "bold";
         }
 
-        return "normal";
+        return ratingLabelWeight(props.ratings?.[nodeID]);
       },
       textDecoration: (nodeID: string) => {
         if (searchResultNodeIDsMap.value[nodeID]) {

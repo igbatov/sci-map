@@ -12,10 +12,20 @@ export function useMapRatings(props: { layers?: Record<string, MapNode>[] }) {
   );
   const ratings = reactive<Record<string, number>>({});
   const stops = new Map<string, () => void>();
+  const visibleTitleIds = computed(() =>
+    (props.layers ?? []).flatMap(layer =>
+      Object.keys(layer).filter(id => layer[id].title !== "")
+    )
+  );
 
-  // Panning and zooming can replace the polygons without changing the nodes.
+  // Ratings style all visible labels and the backgrounds of grandchildren.
   watch(
-    () => Object.keys(grandchildren.value ?? {}),
+    () => [
+      ...new Set([
+        ...visibleTitleIds.value,
+        ...Object.keys(grandchildren.value ?? {})
+      ])
+    ],
     (ids, previous) => {
       const [added, removed] = getArrayDiff(previous ?? [], ids);
       for (const id of removed) {
@@ -41,5 +51,5 @@ export function useMapRatings(props: { layers?: Record<string, MapNode>[] }) {
     { immediate: true }
   );
   onScopeDispose(() => stops.forEach(stop => stop()));
-  return { grandchildren, ratings };
+  return { grandchildren, ratings, visibleTitleIds };
 }
