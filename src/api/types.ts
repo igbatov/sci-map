@@ -1,5 +1,10 @@
 import { Point } from "@/types/graphics";
 
+export type AiModel = {
+  provider: string;
+  model: string;
+};
+
 export type DBMapNode = {
   id: string;
   parentID: string;

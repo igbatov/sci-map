@@ -4,7 +4,7 @@
     :class="[$style.button, isOn ? $style.on : '']"
     :aria-pressed="isOn"
     aria-label="AI check"
-    title="AI check of facts and formulas"
+    title="AI check"
     @click="toggle"
   >
     <svg
@@ -30,7 +30,10 @@
 import { computed, defineComponent } from "vue";
 import { useConfirm } from "primevue/useconfirm";
 import { actions, useStore } from "@/store";
-import { actions as aiCheckActions } from "@/store/ai_check";
+import {
+  actions as aiCheckActions,
+  mutations as aiCheckMutations
+} from "@/store/ai_check";
 
 export default defineComponent({
   name: "AiCheckButton",
@@ -61,12 +64,7 @@ export default defineComponent({
           await store.dispatch(`aiCheck/${aiCheckActions.close}`);
           return;
         }
-        // facts and formulas; spelling, grammar and punctuation are checked
-        // by a separate button in "AI edits" sidebar
-        await store.dispatch(`aiCheck/${aiCheckActions.runCheck}`, {
-          nodeID: props.nodeID,
-          mode: "facts"
-        });
+        store.commit(`aiCheck/${aiCheckMutations.OPEN}`, props.nodeID);
       }
     };
   }

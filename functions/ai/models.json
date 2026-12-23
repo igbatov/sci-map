@@ -1,0 +1,16 @@
+{
+  "providers": {
+    "openai": {
+      "label": "OpenAI",
+      "models": ["gpt-6.3-astra", "gpt-6.2-sol"]
+    },
+    "anthropic": {
+      "label": "Anthropic",
+      "models": ["claude-opus-5-5"]
+    }
+  },
+  "defaults": {
+    "facts": { "provider": "openai", "model": "gpt-6.3-astra" },
+    "language": { "provider": "openai", "model": "gpt-6.2-sol" }
+  }
+}

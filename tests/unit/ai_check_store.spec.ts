@@ -2,8 +2,10 @@
  * @jest-environment jsdom
  */
 import { createStore } from "vuex";
+import { AiModel } from "@/api/types";
 
 const calls: string[] = [];
+const selections: AiModel[] = [];
 let resultCallback: ((snap: any) => void) | null = null;
 
 jest.mock("@/api/api", () => ({
@@ -13,8 +15,14 @@ jest.mock("@/api/api", () => ({
       calls.push("flush");
       return null;
     },
-    requestAiCheck: async (_uid: string, _nodeID: string, mode: string) => {
+    requestAiCheck: async (
+      _uid: string,
+      _nodeID: string,
+      mode: string,
+      selection: AiModel
+    ) => {
       calls.push(`request ${mode}`);
+      selections.push(selection);
       return ["req1", null];
     },
     subscribeDBChange: (path: string, cb: (snap: any) => void) => {
@@ -27,7 +35,12 @@ jest.mock("@/api/api", () => ({
   }
 }));
 
-import { store as aiCheckStore, actions } from "@/store/ai_check";
+import {
+  store as aiCheckStore,
+  actions,
+  mutations,
+  defaults
+} from "@/store/ai_check";
 
 const BASE = "They produces most of the ATP.\n\nSecond paragraph.";
 const AI =
@@ -37,7 +50,7 @@ function makeStore() {
   const saved: string[] = [];
   const s = createStore<any>({
     modules: {
-      aiCheck: aiCheckStore,
+      aiCheck: { ...aiCheckStore, state: { ...aiCheckStore.state } },
       user: {
         namespaced: true,
         state: { user: { uid: "u1", isAnonymous: false } }
@@ -68,7 +81,38 @@ function sendResult(result: any) {
 describe("aiCheck store", () => {
   beforeEach(() => {
     calls.length = 0;
+    selections.length = 0;
     resultCallback = null;
+  });
+
+  it("opens without a request and uses the selected model for both modes", async () => {
+    const { s } = makeStore();
+    s.commit(`aiCheck/${mutations.OPEN}`, "n1");
+    const selection = { provider: "anthropic", model: "claude-opus-5-5" };
+    s.commit(`aiCheck/${mutations.SET_SELECTION}`, selection);
+    expect(s.state.aiCheck.open).toBe(true);
+    expect(s.state.aiCheck.status).toBe("idle");
+    expect(calls).toEqual([]);
+
+    for (const mode of ["facts", "language"]) {
+      await s.dispatch(`aiCheck/${actions.runCheck}`, { nodeID: "n1", mode });
+      sendResult({
+        requestID: "req1",
+        status: "done",
+        baseContent: BASE,
+        aiContent: AI
+      });
+    }
+    expect(selections).toEqual([selection, selection]);
+    s.commit(`aiCheck/${mutations.SET_SELECTION}`, defaults.facts);
+    expect(s.state.aiCheck.lastModel).toEqual(selection);
+    expect(s.state.aiCheck.status).toBe("ready");
+    await s.dispatch(`aiCheck/${actions.runCheck}`, {
+      nodeID: "n1",
+      mode: "language"
+    });
+    expect(selections[2]).toEqual(defaults.facts);
+    await s.dispatch(`aiCheck/${actions.close}`);
   });
 
   it("flushes pending edits before request and loads the diff", async () => {
@@ -83,6 +127,7 @@ describe("aiCheck store", () => {
       "subscribe ai_check/u1/result"
     ]);
     expect(s.state.aiCheck.status).toEqual("loading");
+    expect(selections).toEqual([defaults.facts]);
 
     // result of another request is ignored
     sendResult({
@@ -192,6 +237,7 @@ describe("aiCheck store", () => {
       mode: "language"
     });
     expect(calls).toContain("request language");
+    expect(selections).toEqual([defaults.language]);
     expect(s.state.aiCheck.mode).toEqual("language");
   });
 

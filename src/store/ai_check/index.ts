@@ -1,6 +1,8 @@
 import { Commit, Dispatch } from "vuex";
 import firebase from "firebase/compat";
 import api from "@/api/api";
+import { AiModel } from "@/api/types";
+import catalog from "../../../functions/ai/models.json";
 import {
   AiDiff,
   Applied,
@@ -21,6 +23,10 @@ export type AiCheckStatus = "idle" | "loading" | "ready" | "error" | "stale";
 // what AI checks: facts and formulas, or spelling, grammar and punctuation
 export type AiCheckMode = "facts" | "language";
 
+export const providers: Record<string, { label: string; models: string[] }> =
+  catalog.providers;
+export const defaults = catalog.defaults;
+
 // what backend writes to ai_check/{userID}/result (see functions/ai_check.js)
 export type AiCheckResult = {
   requestID: string;
@@ -36,6 +42,9 @@ export interface State {
   open: boolean;
   nodeID: string;
   mode: AiCheckMode;
+  // Explicit selection persists across checks. Otherwise use the mode default.
+  selection: AiModel | null;
+  lastModel: AiModel | null;
   requestID: string;
   status: AiCheckStatus;
   error: string;
@@ -59,6 +68,8 @@ type Context = {
 };
 
 export const mutations = {
+  OPEN: "OPEN",
+  SET_SELECTION: "SET_SELECTION",
   START: "START",
   SET_REQUEST: "SET_REQUEST",
   READY: "READY",
@@ -120,6 +131,8 @@ export const store = {
     open: false,
     nodeID: "",
     mode: "facts",
+    selection: null,
+    lastModel: null,
     requestID: "",
     status: "idle",
     error: "",
@@ -143,12 +156,18 @@ export const store = {
         return;
       }
       unsubscribeResult();
-      commit(mutations.START, { nodeID, mode });
+      const selection = state.selection || defaults[mode];
+      commit(mutations.START, { nodeID, mode, selection });
 
       // backend checks content from DB, so send postponed edits first
       await api.flushUpdates();
 
-      const [requestID, err] = await api.requestAiCheck(user.uid, nodeID, mode);
+      const [requestID, err] = await api.requestAiCheck(
+        user.uid,
+        nodeID,
+        mode,
+        selection
+      );
       if (err) {
         commit(
           mutations.SET_ERROR,
@@ -251,10 +270,22 @@ export const store = {
     }
   },
   mutations: {
-    [mutations.START](state: State, v: { nodeID: string; mode: AiCheckMode }) {
+    [mutations.OPEN](state: State, nodeID: string) {
+      state.open = true;
+      state.nodeID = nodeID;
+      state.mode = "facts";
+    },
+    [mutations.SET_SELECTION](state: State, selection: AiModel) {
+      state.selection = selection;
+    },
+    [mutations.START](
+      state: State,
+      v: { nodeID: string; mode: AiCheckMode; selection: AiModel }
+    ) {
       state.open = true;
       state.nodeID = v.nodeID;
       state.mode = v.mode;
+      state.lastModel = v.selection;
       state.requestID = "";
       state.status = "loading";
       state.error = "";

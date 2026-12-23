@@ -28,6 +28,7 @@ const google = require("./ai/providers/google");
 const compatible = require("./ai/providers/openai_compatible");
 const ai = require("./ai");
 const config = require("./ai/config");
+const catalog = require("./ai/models.json");
 const {GetOnAiCheckRequest} = require("./ai_check");
 
 const P = {apiKey: "key", model: "m", maxTokens: 100, system: "sys", prompt: "text"};
@@ -90,10 +91,19 @@ test("google adapter sends generateContent request", async () => {
 
 test("every check has a model and secrets of all used providers are requested", () => {
   const expected = new Set();
+  for (const [name, provider] of Object.entries(catalog.providers)) {
+    assert.ok(provider.models.length);
+    const secret = config.providers[name].secret;
+    if (secret) {
+      expected.add(secret);
+    }
+  }
   for (const mode of ai.MODES) {
     const {providerName, settings} = ai.settingsFor(mode);
     assert.ok(config.providers[providerName], `provider of ${mode}`);
     assert.ok(settings.model, `model of ${mode}`);
+    assert.ok(ai.validSelection(providerName, settings.model));
+    assert.deepStrictEqual(catalog.defaults[mode], {provider: providerName, model: settings.model});
     if (settings.secret) {
       expected.add(settings.secret);
     }
@@ -175,6 +185,44 @@ const run = (db, request) => GetOnAiCheckRequest(db).run(
     {after: {val: () => request}},
     {params: {uid: "u1"}},
 );
+
+test("trigger uses the selected provider and model with the requested check prompt", async () => {
+  const db = fakeDB({
+    "user_data/u1/map_editor": "true",
+    "node_content/n1/content": "text",
+  });
+  const selection = {provider: "anthropic", model: "claude-opus-5-5"};
+  anthropicAnswer = {stop_reason: "end_turn", content: [{type: "text", text: "fixed"}]};
+  await run(db, {nodeID: "n1", requestID: "r1", mode: "language", ...selection});
+  assert.strictEqual(db.data["ai_check/u1/result"].aiContent, "fixed");
+  const call = anthropicCalls.at(-1);
+  assert.strictEqual(call.params.model, selection.model);
+  assert.strictEqual(call.params.system, systemPrompt("language"));
+  assert.strictEqual(call.params.max_tokens, config.providers.anthropic.maxTokens);
+  assert.strictEqual(ai.modelFor("language", selection), "anthropic/claude-opus-5-5");
+
+  axiosAnswer = {choices: [{finish_reason: "stop", message: {content: "ok"}}]};
+  await run(db, {nodeID: "n1", requestID: "r2", mode: "facts", ...catalog.defaults.language});
+  assert.strictEqual(db.data["ai_check/u1/result"].aiContent, "ok");
+  assert.strictEqual(axiosCalls.at(-1).body.model, catalog.defaults.language.model);
+  assert.strictEqual(axiosCalls.at(-1).body.messages[0].content, systemPrompt("facts"));
+});
+
+test("trigger rejects invalid selections before spending quota", async () => {
+  const db = fakeDB({"user_data/u1/map_editor": "true", "node_content/n1/content": "text"});
+  for (const selection of [
+    {provider: "openai"},
+    {model: "gpt-6.3-astra"},
+    {provider: "openai", model: "claude-opus-5-5"},
+    {provider: "google", model: "unconfigured"},
+    {provider: "constructor", model: "unknown"},
+    {provider: ["openai"], model: "gpt-6.3-astra"},
+  ]) {
+    await run(db, {nodeID: "n1", requestID: "r1", ...selection});
+    assert.strictEqual(db.data["ai_check/u1/result"].status, "error");
+  }
+  assert.ok(!Object.keys(db.data).some((path) => path.startsWith("ai_check/u1/usage/")));
+});
 
 test("trigger writes AI result for map editor", async () => {
   const origImprove = ai.improveText;

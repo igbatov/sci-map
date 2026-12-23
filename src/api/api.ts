@@ -9,7 +9,7 @@ import {
   Preconditions
 } from "@/store/precondition";
 import { mutations as imageMutations } from "@/store/image";
-import { DBMapNode, DBImage } from "@/api/types";
+import { AiModel, DBMapNode, DBImage } from "@/api/types";
 import { convertChildren } from "./helpers";
 import { NodeComment, NodeContent } from "@/store/node_content";
 import emulatorConfig from "../../firebase.json";
@@ -475,11 +475,13 @@ export default {
    * @param userID
    * @param nodeID
    * @param mode "facts" - facts and formulas, "language" - spelling, grammar and punctuation
+   * @param selection provider and model chosen in AI edits
    */
   async requestAiCheck(
     userID: string,
     nodeID: string,
-    mode: "facts" | "language"
+    mode: "facts" | "language",
+    selection: AiModel
   ): Promise<[string, ErrorKV]> {
     const requestID = this.generateKey();
     if (!requestID) {
@@ -493,6 +495,8 @@ export default {
           nodeID,
           requestID,
           mode,
+          provider: selection.provider,
+          model: selection.model,
           requestedAt: firebase.database.ServerValue.TIMESTAMP
         });
       return [requestID, null];

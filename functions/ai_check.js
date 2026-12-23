@@ -20,7 +20,7 @@ exports.GetOnAiCheckRequest = (db) => functions
         return null;
       }
       const uid = context.params.uid;
-      const {nodeID, requestID} = request;
+      const {nodeID, requestID, provider, model} = request;
       // what to check: "facts" (facts and formulas) or "language" (spelling, grammar, punctuation)
       const mode = request.mode || "facts";
       const resultRef = db.ref(`ai_check/${uid}/result`);
@@ -37,6 +37,10 @@ exports.GetOnAiCheckRequest = (db) => functions
           !ai.MODES.includes(mode)) {
         return fail("Bad request.");
       }
+      if (!ai.validSelection(provider, model)) {
+        return fail("This provider and model are unavailable. Please choose another model.");
+      }
+      const selection = {provider, model};
 
       // database rules check it too, but AI calls cost money - check again
       const editor = await db.ref(`user_data/${uid}/map_editor`).get();
@@ -66,10 +70,10 @@ exports.GetOnAiCheckRequest = (db) => functions
       }
 
       await resultRef.set({requestID, nodeID, status: "running", startedAt: Date.now()});
-      const processCtx = {uid, nodeID, requestID, mode, model: ai.modelFor(mode)};
+      const processCtx = {uid, nodeID, requestID, mode, model: ai.modelFor(mode, selection)};
       logger.info("GetOnAiCheckRequest: started", processCtx);
       try {
-        const aiContent = await ai.improveText(content, mode);
+        const aiContent = await ai.improveText(content, mode, selection);
         if (!aiContent.trim()) {
           throw new Error("empty answer");
         }

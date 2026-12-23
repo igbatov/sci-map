@@ -23,23 +23,45 @@
         </svg>
       </button>
     </div>
-    <div :class="$style.modeRow">
-      <span :class="$style.mode">{{ modeTitle }}</span>
-      <button
-        type="button"
-        :class="$style.secondary"
-        :disabled="aiCheck.status === 'loading'"
-        @click="switchMode"
-      >
-        {{ otherModeButton }}
-      </button>
+    <div :class="$style.field">
+      <span id="ai-check-mode">Check</span>
+      <Dropdown
+        v-model="mode"
+        aria-labelledby="ai-check-mode"
+        :options="modeOptions"
+        optionLabel="label"
+        optionValue="id"
+        :disabled="loading"
+      />
+    </div>
+    <div :class="$style.modelRow">
+      <div :class="$style.field">
+        <span id="ai-check-provider">Provider</span>
+        <Dropdown
+          v-model="provider"
+          aria-labelledby="ai-check-provider"
+          :options="providerOptions"
+          optionLabel="label"
+          optionValue="id"
+          :disabled="loading"
+        />
+      </div>
+      <div :class="$style.field">
+        <span id="ai-check-model">Model</span>
+        <Dropdown
+          v-model="model"
+          aria-labelledby="ai-check-model"
+          :options="providers[provider].models"
+          :disabled="loading"
+        />
+      </div>
     </div>
     <p :class="$style.note">
       Suggestions are made by AI and can be wrong. Check facts before applying
       them.
     </p>
 
-    <div v-if="aiCheck.status === 'loading'" :class="$style.status">
+    <div v-if="loading" :class="$style.status">
       <i class="pi pi-spin pi-spinner" aria-hidden="true" /> Checking the text…
     </div>
     <div
@@ -56,6 +78,10 @@
       date. Check again to get new ones.
     </div>
 
+    <div v-if="aiCheck.diff && selectionChanged" :class="$style.status">
+      Current results · {{ modes[aiCheck.mode] }} ·
+      {{ aiCheck.lastModel.model }}
+    </div>
     <div :class="$style.actions">
       <span v-if="changesCount !== null" :class="$style.count">
         {{
@@ -77,11 +103,15 @@
       </button>
       <button
         type="button"
-        :class="$style.secondary"
-        :disabled="aiCheck.status === 'loading'"
-        @click="checkAgain"
+        :class="changesCount ? $style.secondary : $style.primary"
+        :disabled="loading"
+        @click="runCheck"
       >
-        Check again
+        {{
+          aiCheck.status === "idle" || selectionChanged
+            ? "Run check"
+            : "Check again"
+        }}
       </button>
     </div>
 
@@ -94,16 +124,48 @@
 </template>
 
 <script lang="ts">
-import { computed, defineComponent } from "vue";
+import { computed, defineComponent, ref } from "vue";
+import Dropdown from "primevue/dropdown";
 import { useStore } from "@/store";
-import { actions as aiCheckActions } from "@/store/ai_check";
+import {
+  actions as aiCheckActions,
+  mutations as aiCheckMutations,
+  defaults,
+  providers
+} from "@/store/ai_check";
 import { ChangeState, changeState } from "@/tools/ai_diff";
 
 export default defineComponent({
   name: "AiEditsHeader",
+  components: { Dropdown },
   setup() {
     const store = useStore();
     const aiCheck = store.state.aiCheck;
+    const mode = ref(aiCheck.mode);
+    const modes = {
+      facts: "Facts and formulas",
+      language: "Spelling, grammar and punctuation"
+    };
+    const selection = computed(() => aiCheck.selection || defaults[mode.value]);
+    const setSelection = (provider: string, model: string) =>
+      store.commit(`aiCheck/${aiCheckMutations.SET_SELECTION}`, {
+        provider,
+        model
+      });
+    const provider = computed({
+      get: () => selection.value.provider,
+      set: (id: string) => {
+        const preset = defaults[mode.value];
+        setSelection(
+          id,
+          id === preset.provider ? preset.model : providers[id].models[0]
+        );
+      }
+    });
+    const model = computed({
+      get: () => selection.value.model,
+      set: (id: string) => setSelection(provider.value, id)
+    });
     const countChanges = (state: ChangeState) => {
       const diff = aiCheck.diff;
       return diff
@@ -114,6 +176,23 @@ export default defineComponent({
     };
     return {
       aiCheck,
+      mode,
+      modes,
+      modeOptions: Object.entries(modes).map(([id, label]) => ({ id, label })),
+      providerOptions: Object.entries(providers).map(([id, { label }]) => ({
+        id,
+        label
+      })),
+      providers,
+      provider,
+      model,
+      loading: computed(() => aiCheck.status === "loading"),
+      selectionChanged: computed(
+        () =>
+          mode.value !== aiCheck.mode ||
+          provider.value !== aiCheck.lastModel?.provider ||
+          model.value !== aiCheck.lastModel?.model
+      ),
       changesCount: computed(() =>
         aiCheck.diff ? aiCheck.diff.changes.length : null
       ),
@@ -121,25 +200,10 @@ export default defineComponent({
       partialCount: computed(() => countChanges("partial")),
       close: () => store.dispatch(`aiCheck/${aiCheckActions.close}`),
       applyAll: () => store.dispatch(`aiCheck/${aiCheckActions.applyAll}`),
-      checkAgain: () =>
+      runCheck: () =>
         store.dispatch(`aiCheck/${aiCheckActions.runCheck}`, {
           nodeID: aiCheck.nodeID,
-          mode: aiCheck.mode
-        }),
-      modeTitle: computed(() =>
-        aiCheck.mode === "language"
-          ? "Spelling, grammar and punctuation"
-          : "Facts and formulas"
-      ),
-      otherModeButton: computed(() =>
-        aiCheck.mode === "language"
-          ? "Check facts and formulas"
-          : "Check spelling, grammar and punctuation"
-      ),
-      switchMode: () =>
-        store.dispatch(`aiCheck/${aiCheckActions.runCheck}`, {
-          nodeID: aiCheck.nodeID,
-          mode: aiCheck.mode === "language" ? "facts" : "language"
+          mode: mode.value
         })
     };
   }
@@ -153,17 +217,25 @@ export default defineComponent({
   gap: 12px;
   font-family: Roboto, Arial, sans-serif;
 }
-.modeRow {
+.modelRow {
   display: flex;
-  align-items: center;
   gap: 12px;
   flex-wrap: wrap;
 }
-.mode {
-  flex: 1;
-  font-size: 14px;
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
   font-weight: 500;
   color: rgb(60, 64, 67);
+}
+.modelRow .field {
+  flex: 1 1 135px;
+}
+.modelRow .field:last-child {
+  flex: 2 1 185px;
 }
 .titleRow {
   display: flex;
