@@ -6,6 +6,7 @@ const {MODES, systemPrompt, buildUserPrompt, cleanResponse} = require("./prompt"
 const providers = {
   anthropic: require("./providers/anthropic"),
   openai: require("./providers/openai"),
+  proxyapi: require("./providers/openai_compatible"),
   google: require("./providers/google"),
   openai_compatible: require("./providers/openai_compatible"),
 };

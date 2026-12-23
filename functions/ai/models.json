@@ -4,9 +4,9 @@
       "label": "OpenAI",
       "models": ["gpt-6.3-astra", "gpt-6.2-sol"]
     },
-    "anthropic": {
-      "label": "Anthropic",
-      "models": ["claude-opus-5-5"]
+    "proxyapi": {
+      "label": "ProxyAPI",
+      "models": ["anthropic/claude-fable-5-2", "openai/gpt-6.2-sol"]
     }
   },
   "defaults": {

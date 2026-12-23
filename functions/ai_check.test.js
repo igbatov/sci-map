@@ -80,6 +80,31 @@ test("openai adapters send chat completions request", async () => {
   await assert.rejects(openai.complete(P));
 });
 
+test("proxyapi sends chat completions with its own key", async () => {
+  const selection = {provider: "proxyapi", model: "openai/gpt-6.2-sol"};
+  assert.ok(ai.validSelection(selection.provider, selection.model));
+  assert.ok(ai.secrets.includes("PROXYAPI_API_KEY"));
+  const saved = process.env.PROXYAPI_API_KEY;
+  try {
+    process.env.PROXYAPI_API_KEY = "proxy-key";
+    axiosAnswer = {choices: [{message: {content: "fixed"}}]};
+    const result = await ai.improveText("text", "facts", selection);
+    assert.strictEqual(result, "fixed");
+    const {url, body, opts} = axiosCalls.at(-1);
+    assert.strictEqual(url, "https://api.proxyapi.ru/v1/chat/completions");
+    assert.strictEqual(opts.headers.Authorization, "Bearer proxy-key");
+    assert.strictEqual(body.model, selection.model);
+    const {maxTokens} = config.providers.proxyapi;
+    assert.strictEqual(body.max_completion_tokens, maxTokens);
+  } finally {
+    if (saved === undefined) {
+      delete process.env.PROXYAPI_API_KEY;
+    } else {
+      process.env.PROXYAPI_API_KEY = saved;
+    }
+  }
+});
+
 test("google adapter sends generateContent request", async () => {
   axiosCalls = [];
   axiosAnswer = {candidates: [{finishReason: "STOP", content: {parts: [{text: "fi"}, {text: "xed"}]}}]};
@@ -90,6 +115,7 @@ test("google adapter sends generateContent request", async () => {
 });
 
 test("every check has a model and secrets of all used providers are requested", () => {
+  assert.ok(!ai.secrets.includes("ANTHROPIC_API_KEY"));
   const expected = new Set();
   for (const [name, provider] of Object.entries(catalog.providers)) {
     assert.ok(provider.models.length);
@@ -191,15 +217,15 @@ test("trigger uses the selected provider and model with the requested check prom
     "user_data/u1/map_editor": "true",
     "node_content/n1/content": "text",
   });
-  const selection = {provider: "anthropic", model: "claude-opus-5-5"};
-  anthropicAnswer = {stop_reason: "end_turn", content: [{type: "text", text: "fixed"}]};
+  const selection = {provider: "proxyapi", model: "openai/gpt-6.3-astra"};
+  axiosAnswer = {choices: [{finish_reason: "stop", message: {content: "fixed"}}]};
   await run(db, {nodeID: "n1", requestID: "r1", mode: "language", ...selection});
   assert.strictEqual(db.data["ai_check/u1/result"].aiContent, "fixed");
-  const call = anthropicCalls.at(-1);
-  assert.strictEqual(call.params.model, selection.model);
-  assert.strictEqual(call.params.system, systemPrompt("language"));
-  assert.strictEqual(call.params.max_tokens, config.providers.anthropic.maxTokens);
-  assert.strictEqual(ai.modelFor("language", selection), "anthropic/claude-opus-5-5");
+  const {body} = axiosCalls.at(-1);
+  assert.strictEqual(body.model, selection.model);
+  assert.strictEqual(body.messages[0].content, systemPrompt("language"));
+  assert.strictEqual(body.max_completion_tokens, config.providers.proxyapi.maxTokens);
+  assert.strictEqual(ai.modelFor("language", selection), "proxyapi/openai/gpt-6.3-astra");
 
   axiosAnswer = {choices: [{finish_reason: "stop", message: {content: "ok"}}]};
   await run(db, {nodeID: "n1", requestID: "r2", mode: "facts", ...catalog.defaults.language});
@@ -214,6 +240,7 @@ test("trigger rejects invalid selections before spending quota", async () => {
     {provider: "openai"},
     {model: "gpt-6.3-astra"},
     {provider: "openai", model: "claude-opus-5-5"},
+    {provider: "anthropic", model: "claude-opus-5-5"},
     {provider: "google", model: "unconfigured"},
     {provider: "constructor", model: "unknown"},
     {provider: ["openai"], model: "gpt-6.3-astra"},

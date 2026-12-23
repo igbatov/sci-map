@@ -3,8 +3,8 @@
 // models.json is shared with the sidebar. Only list providers with working
 // credentials there. Rebuild the client and redeploy functions after changes.
 // API keys are not stored here but in Firebase secrets, for example:
-//   firebase functions:secrets:set ANTHROPIC_API_KEY
-// For the emulator put them into functions/.secret.local (ANTHROPIC_API_KEY=...).
+//   firebase functions:secrets:set OPENAI_API_KEY
+// For the emulator use functions/.secret.local (e.g. PROXYAPI_API_KEY=...).
 const {providers, defaults} = require("./models.json");
 const firstModel = (name) => providers[name] ? providers[name].models[0] : "";
 
@@ -22,6 +22,13 @@ module.exports = {
       model: firstModel("openai"),
       maxTokens: 16000,
       secret: "OPENAI_API_KEY",
+    },
+    proxyapi: {
+      baseURL: "https://api.proxyapi.ru/v1",
+      model: firstModel("proxyapi"),
+      maxTokens: 16000,
+      maxTokensField: "max_completion_tokens",
+      secret: "PROXYAPI_API_KEY",
     },
     google: {
       model: firstModel("google"),

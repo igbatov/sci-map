@@ -39,6 +39,7 @@ import {
   store as aiCheckStore,
   actions,
   mutations,
+  providers,
   defaults
 } from "@/store/ai_check";
 
@@ -85,10 +86,17 @@ describe("aiCheck store", () => {
     resultCallback = null;
   });
 
+  it("omits Anthropic from the sidebar providers", () => {
+    expect(providers).not.toHaveProperty("anthropic");
+  });
+
   it("opens without a request and uses the selected model for both modes", async () => {
     const { s } = makeStore();
     s.commit(`aiCheck/${mutations.OPEN}`, "n1");
-    const selection = { provider: "anthropic", model: "claude-opus-5-5" };
+    const selection = {
+      provider: "proxyapi",
+      model: providers.proxyapi.models[0]
+    };
     s.commit(`aiCheck/${mutations.SET_SELECTION}`, selection);
     expect(s.state.aiCheck.open).toBe(true);
     expect(s.state.aiCheck.status).toBe("idle");
