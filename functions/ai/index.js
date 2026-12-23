@@ -1,6 +1,6 @@
 const config = require("./config");
 const catalog = require("./models.json");
-const {MODES, systemPrompt, buildUserPrompt, cleanResponse} = require("./prompt");
+const {MODES, systemPrompt, buildUserPrompt, cleanResponse, parseFacts} = require("./prompt");
 
 // every provider exports complete({apiKey, model, maxTokens, system, prompt, ...settings}) => text
 const providers = {
@@ -66,7 +66,7 @@ function modelFor(mode, selection) {
  * @param {string} content markdown
  * @param {string} mode "facts" (facts and formulas) or "language" (spelling, grammar, punctuation)
  * @param {object} [selection]
- * @return {Promise<string>} corrected markdown
+ * @return {Promise<{aiContent: string, explanations?: Array<{line: number, text: string}>}>}
  */
 async function improveText(content, mode = "facts", selection) {
   const {providerName, settings} = settingsFor(mode, selection);
@@ -81,9 +81,9 @@ async function improveText(content, mode = "facts", selection) {
     ...settings,
     apiKey: settings.secret ? process.env[settings.secret] : "",
     system: systemPrompt(mode),
-    prompt: buildUserPrompt(content),
+    prompt: buildUserPrompt(content, mode),
   });
-  return cleanResponse(text);
+  return mode === "facts" ? parseFacts(content, text) : {aiContent: cleanResponse(text)};
 }
 
 module.exports = {improveText, secrets, MODES, settingsFor, modelFor, validSelection};

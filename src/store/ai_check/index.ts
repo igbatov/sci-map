@@ -6,6 +6,7 @@ import catalog from "../../../functions/ai/models.json";
 import {
   AiDiff,
   Applied,
+  Explanation,
   applyAllEdits,
   applyChanges,
   computeAiDiff,
@@ -35,6 +36,7 @@ export type AiCheckResult = {
   mode?: AiCheckMode;
   baseContent?: string;
   aiContent?: string;
+  explanations?: Explanation[];
   error?: string;
 };
 
@@ -194,7 +196,12 @@ export const store = {
         unsubscribeResult();
         const base = result.baseContent || "";
         commit(mutations.READY, {
-          diff: computeAiDiff(md, base, result.aiContent || ""),
+          diff: computeAiDiff(
+            md,
+            base,
+            result.aiContent || "",
+            mode === "facts" ? result.explanations : undefined
+          ),
           base
         });
         const current = rootState.nodeContent.nodeContents[nodeID];

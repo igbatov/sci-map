@@ -61,6 +61,39 @@ function check(orig: string, ai: string): AiDiff {
   return diff;
 }
 
+describe("facts explanations", () => {
+  it("groups reasons by Markdown row, including multiline paragraphs and list items", () => {
+    const base = "# Title\n\nFirst line\nsecond line\n\n- Item\n- Item";
+    const ai = "# Title\n\nUpdated line\nanother line\n\n- Item\n- Corrected";
+    const diff = computeAiDiff(md, base, ai, [
+      { line: 3, text: "First reason" },
+      { line: 4, text: "Second reason" },
+      { line: 7, text: "List reason" }
+    ]);
+    const render = createRowRenderer(md, diff);
+    for (const applied of [{}, all(diff)]) {
+      expect(diff.rows.map((_, i) => render(i, applied).explanation)).toEqual([
+        undefined,
+        "First reason\n\nSecond reason",
+        undefined,
+        "List reason"
+      ]);
+    }
+    expect(applyChanges(diff, all(diff))).toBe(ai);
+  });
+
+  it("keeps swapped facts attached to their original paragraphs", () => {
+    const diff = computeAiDiff(md, "A\n\nB", "B\n\nA", [
+      { line: 1, text: "Should be B" },
+      { line: 3, text: "Should be A" }
+    ]);
+    expect(diff.rows.map(row => row.explanation)).toEqual([
+      "Should be B",
+      "Should be A"
+    ]);
+  });
+});
+
 describe("splitBlocks", () => {
   it("keeps text between blocks", () => {
     const text = "# Title\npara one\n\n$$\nx^2\n$$\n\n- a\n- b\n";

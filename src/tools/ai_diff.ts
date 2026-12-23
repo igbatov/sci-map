@@ -18,6 +18,9 @@ import { diffArrays } from "diff";
 
 export type Block = {
   src: string;
+  // One-based source lines, inclusive, matching the facts check.
+  firstLine: number;
+  lastLine: number;
   // text between previous block (or start of document) and this block
   before: string;
   // block that cannot be diffed word by word (formula, code, image...)
@@ -34,11 +37,14 @@ export type Doc = {
 
 export type RowKind = "equal" | "modified" | "inserted" | "deleted";
 
+export type Explanation = { line: number; text: string };
+
 export type Row = {
   kind: RowKind;
   orig: number | null; // index in AiDiff.orig.blocks
   ai: number | null; // index in AiDiff.ai.blocks
   changeIds: number[];
+  explanation?: string;
 };
 
 // one corrected piece of text
@@ -169,6 +175,8 @@ export function splitBlocks(md: MarkdownIt, text: string): Doc {
     const src = text.slice(start, end);
     blocks.push({
       src,
+      firstLine: firstLine + 1,
+      lastLine,
       before: text.slice(prevEnd, start),
       atomic:
         ATOMIC_TYPES.has(token.type) ||
@@ -369,13 +377,20 @@ function diffInline(orig: string, ai: string): EditData[] {
 export function computeAiDiff(
   md: MarkdownIt,
   origText: string,
-  aiText: string
+  aiText: string,
+  explanations: Explanation[] = []
 ): AiDiff {
   const orig = splitBlocks(md, origText);
   const ai = splitBlocks(md, aiText);
   const rows: Row[] = [];
   const changes: Change[] = [];
   const edits: Edit[] = [];
+  const byLine = new Map<number, string[]>();
+  for (const { line, text } of explanations) {
+    const reasons = byLine.get(line) || [];
+    reasons.push(text);
+    byLine.set(line, reasons);
+  }
 
   const blockEdit = (o: Block | null, x: Block | null): EditData => ({
     origStart: 0,
@@ -413,13 +428,23 @@ export function computeAiDiff(
       changes.push({ id, row: rowIdx, block, edits: editIds });
       changeIds.push(id);
     }
-    rows.push({ kind, orig: oi, ai: ai_, changeIds });
+    const row: Row = { kind, orig: oi, ai: ai_, changeIds };
+    const source = o || x;
+    if (source && changeIds.length && byLine.size) {
+      const reasons = new Set<string>();
+      for (let line = source.firstLine; line <= source.lastLine; line++) {
+        byLine.get(line)?.forEach(text => reasons.add(text));
+      }
+      if (reasons.size) row.explanation = Array.from(reasons).join("\n\n");
+    }
+    rows.push(row);
   };
 
-  const parts = diffArrays(
-    orig.blocks.map(b => normalize(b.src)),
-    ai.blocks.map(b => normalize(b.src))
-  );
+  // Facts replacements preserve line numbers. Align by source line so that
+  // matching text in another paragraph can't shift an explanation.
+  const key = (b: Block) =>
+    byLine.size ? String(b.firstLine) : normalize(b.src);
+  const parts = diffArrays(orig.blocks.map(key), ai.blocks.map(key));
   let io = 0;
   let ia = 0;
   let removed: number[] = [];
@@ -442,7 +467,12 @@ export function computeAiDiff(
       for (let k = 0; k < n; k++) added.push(ia++);
     } else {
       flush();
-      for (let k = 0; k < n; k++) addRow("equal", io++, ia++);
+      for (let k = 0; k < n; k++) {
+        const changed =
+          byLine.size &&
+          normalize(orig.blocks[io].src) !== normalize(ai.blocks[ia].src);
+        addRow(changed ? "modified" : "equal", io++, ia++);
+      }
     }
   }
   flush();
@@ -633,6 +663,7 @@ export type RenderedRow = {
   right: string;
   changeIds: number[];
   listItem: boolean;
+  explanation?: string;
 };
 
 /**
@@ -757,6 +788,7 @@ export function createRowRenderer(md: MarkdownIt, diff: AiDiff) {
       left,
       right,
       changeIds: row.changeIds,
+      explanation: row.explanation,
       listItem: !!((o && o.listItem) || (x && x.listItem))
     };
   };

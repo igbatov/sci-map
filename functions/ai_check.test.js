@@ -21,7 +21,7 @@ require.cache[require.resolve("@anthropic-ai/sdk")] = {
   },
 };
 
-const {cleanResponse, buildUserPrompt, systemPrompt} = require("./ai/prompt");
+const {cleanResponse, buildUserPrompt, systemPrompt, parseFacts} = require("./ai/prompt");
 const anthropic = require("./ai/providers/anthropic");
 const openai = require("./ai/providers/openai");
 const google = require("./ai/providers/google");
@@ -45,6 +45,37 @@ test("cleanResponse removes code fences and article tags", () => {
   assert.strictEqual(cleanResponse("<article>\nabc\n</article>"), "abc");
   assert.strictEqual(cleanResponse("  plain $x$ \n"), "plain $x$");
   assert.ok(buildUserPrompt("abc").includes("abc"));
+});
+
+const correction = {line: 1, original: "text", corrected: "fixed", explanation: "Reason"};
+const factsAnswer = JSON.stringify({corrections: [correction]});
+
+test("facts corrections preserve Markdown, repeated lines and original offsets", () => {
+  const source = "text\r\n\r\ntext and $x$\r\n";
+  assert.ok(buildUserPrompt(source, "facts").includes("3\ttext and $x$"));
+  const json = JSON.stringify({corrections: [
+    {line: 3, original: "$x$", corrected: "$\\sqrt{x}$", explanation: "Formula"},
+    {...correction, line: 3},
+  ]});
+  assert.deepStrictEqual(parseFacts(source, "```json\n" + json + "\n```"), {
+    aiContent: "text\r\n\r\nfixed and $\\sqrt{x}$\r\n",
+    explanations: [{line: 3, text: "Reason"}, {line: 3, text: "Formula"}],
+  });
+  assert.deepStrictEqual(parseFacts(source, '{"corrections":[]}'), {aiContent: source, explanations: []});
+});
+
+test("invalid or ambiguous facts answers cannot become article text", () => {
+  assert.throws(() => parseFacts("text", "not JSON"));
+  assert.throws(() => parseFacts("text text", factsAnswer));
+  for (const edits of [
+    [correction, correction],
+    [{...correction, original: "missing"}],
+    [{...correction, line: 0}],
+    [{...correction, explanation: " "}],
+    [{...correction, corrected: "another\nline"}],
+  ]) {
+    assert.throws(() => parseFacts("text", JSON.stringify({corrections: edits})));
+  }
 });
 
 test("anthropic adapter returns text and fails on refusal", async () => {
@@ -87,9 +118,9 @@ test("proxyapi sends chat completions with its own key", async () => {
   const saved = process.env.PROXYAPI_API_KEY;
   try {
     process.env.PROXYAPI_API_KEY = "proxy-key";
-    axiosAnswer = {choices: [{message: {content: "fixed"}}]};
+    axiosAnswer = {choices: [{message: {content: factsAnswer}}]};
     const result = await ai.improveText("text", "facts", selection);
-    assert.strictEqual(result, "fixed");
+    assert.strictEqual(result.aiContent, "fixed");
     const {url, body, opts} = axiosCalls.at(-1);
     assert.strictEqual(url, "https://api.proxyapi.ru/v1/chat/completions");
     assert.strictEqual(opts.headers.Authorization, "Bearer proxy-key");
@@ -217,19 +248,21 @@ test("trigger uses the selected provider and model with the requested check prom
     "user_data/u1/map_editor": "true",
     "node_content/n1/content": "text",
   });
-  const selection = {provider: "proxyapi", model: "openai/gpt-6.3-astra"};
+  const selection = {provider: "proxyapi", model: catalog.providers.proxyapi.models[0]};
   axiosAnswer = {choices: [{finish_reason: "stop", message: {content: "fixed"}}]};
   await run(db, {nodeID: "n1", requestID: "r1", mode: "language", ...selection});
   assert.strictEqual(db.data["ai_check/u1/result"].aiContent, "fixed");
+  assert.strictEqual(db.data["ai_check/u1/result"].explanations, undefined);
   const {body} = axiosCalls.at(-1);
   assert.strictEqual(body.model, selection.model);
   assert.strictEqual(body.messages[0].content, systemPrompt("language"));
   assert.strictEqual(body.max_completion_tokens, config.providers.proxyapi.maxTokens);
-  assert.strictEqual(ai.modelFor("language", selection), "proxyapi/openai/gpt-6.3-astra");
+  assert.strictEqual(ai.modelFor("language", selection), "proxyapi/" + selection.model);
 
-  axiosAnswer = {choices: [{finish_reason: "stop", message: {content: "ok"}}]};
+  axiosAnswer = {choices: [{finish_reason: "stop", message: {content: factsAnswer}}]};
   await run(db, {nodeID: "n1", requestID: "r2", mode: "facts", ...catalog.defaults.language});
-  assert.strictEqual(db.data["ai_check/u1/result"].aiContent, "ok");
+  assert.strictEqual(db.data["ai_check/u1/result"].aiContent, "fixed");
+  assert.deepStrictEqual(db.data["ai_check/u1/result"].explanations, [{line: 1, text: "Reason"}]);
   assert.strictEqual(axiosCalls.at(-1).body.model, catalog.defaults.language.model);
   assert.strictEqual(axiosCalls.at(-1).body.messages[0].content, systemPrompt("facts"));
 });
@@ -253,7 +286,7 @@ test("trigger rejects invalid selections before spending quota", async () => {
 
 test("trigger writes AI result for map editor", async () => {
   const origImprove = ai.improveText;
-  ai.improveText = async (content) => content.replace("produces", "produce");
+  ai.improveText = async (content) => ({aiContent: content.replace("produces", "produce")});
   try {
     const db = fakeDB({
       "user_data/u1/map_editor": "true",
@@ -272,7 +305,7 @@ test("trigger writes AI result for map editor", async () => {
 
 test("trigger refuses non editors and enforces daily limit", async () => {
   const origImprove = ai.improveText;
-  ai.improveText = async (content) => content;
+  ai.improveText = async (content) => ({aiContent: content});
   try {
     const db = fakeDB({"node_content/n1/content": "text"});
     await run(db, {nodeID: "n1", requestID: "r1"});
@@ -313,19 +346,19 @@ test("facts and language checks have separate prompts", () => {
   assert.ok(facts.includes("Do not fix spelling, grammar, punctuation"));
   assert.ok(language.includes("Fix only spelling, grammar and punctuation"));
   assert.ok(language.includes("do not touch formulas"));
-  // both keep markdown and answer format rules
+  assert.ok(facts.includes("explanation"));
+  assert.ok(language.includes("Reply with the full corrected article"));
   for (const p of [facts, language]) {
     assert.ok(p.includes("Keep all Markdown as it is"));
-    assert.ok(p.includes("Reply with the full corrected article"));
   }
   assert.throws(() => systemPrompt("style"));
 });
 
 test("improveText sends prompt of the chosen mode", async () => {
-  anthropicAnswer = {stop_reason: "end_turn", content: [{type: "text", text: "ok"}]};
+  anthropicAnswer = {stop_reason: "end_turn", content: [{type: "text", text: factsAnswer}]};
   axiosAnswer = {
-    choices: [{finish_reason: "stop", message: {content: "ok"}}],
-    candidates: [{finishReason: "STOP", content: {parts: [{text: "ok"}]}}],
+    choices: [{finish_reason: "stop", message: {content: factsAnswer}}],
+    candidates: [{finishReason: "STOP", content: {parts: [{text: factsAnswer}]}}],
   };
   const settings = config.providers[config.provider];
   if (!settings.model) {
@@ -349,7 +382,7 @@ test("trigger passes check mode to AI and refuses unknown modes", async () => {
   const modes = [];
   ai.improveText = async (content, mode) => {
     modes.push(mode);
-    return content + " fixed";
+    return {aiContent: content + " fixed"};
   };
   try {
     const db = fakeDB({

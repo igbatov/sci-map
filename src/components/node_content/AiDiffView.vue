@@ -29,9 +29,13 @@
           ]"
           :style="{ top: `${positions[id] || 4}px` }"
           :aria-label="buttonLabel(id)"
+          :aria-description="row.explanation"
           :title="buttonLabel(id)"
           :disabled="status !== 'ready'"
           :data-button-cid="id"
+          @focus="explain(i, $event)"
+          @blur="hideExplanation"
+          @keydown.esc="hideExplanation"
           @click="toggle(id)"
         >
           <svg
@@ -64,8 +68,24 @@
           </svg>
         </button>
       </div>
-      <div :class="[$style.right, 'ai-side']" v-html="row.right" />
+      <div
+        :class="[$style.right, 'ai-side']"
+        @mouseenter="explain(i, $event)"
+        @mouseleave="leaveExplanation"
+        v-html="row.right"
+      />
     </div>
+    <Teleport to="body">
+      <div
+        v-if="explanation"
+        ref="bubble"
+        role="tooltip"
+        :class="$style.bubble"
+        @mouseleave="hideExplanation"
+      >
+        <div :class="$style.reason">{{ explanation }}</div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -123,6 +143,42 @@ export default defineComponent({
       return aiCheck.diff.rows.map((_, i) => render(i, aiCheck.applied));
     });
 
+    // The sidebar clips overflow. Anchor the teleported bubble to the visible
+    // part of the paragraph, even when the paragraph is taller than the window.
+    const bubble = ref<HTMLElement | null>(null);
+    let anchor: HTMLElement | null = null;
+    const explanation = ref("");
+    const hideExplanation = () => {
+      explanation.value = "";
+      anchor = null;
+    };
+    const positionBubble = () => {
+      const el = bubble.value;
+      if (!el || !anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const height = window.innerHeight;
+      if (rect.bottom <= 0 || rect.top >= height) return hideExplanation();
+      const center =
+        (Math.max(0, rect.top) + Math.min(height, rect.bottom)) / 2;
+      el.style.left = `${rect.right}px`;
+      const top = Math.max(
+        8,
+        Math.min(center - el.offsetHeight / 2, height - el.offsetHeight - 8)
+      );
+      el.style.top = `${top}px`;
+      el.style.setProperty("--pointer", `${center - top}px`);
+    };
+    const explain = (i: number, event: Event) => {
+      const target = event.currentTarget as HTMLElement;
+      if (event.type === "focus" && !target.matches(":focus-visible")) return;
+      const reason = rows.value[i].explanation;
+      if (!reason) return hideExplanation();
+      anchor = target.closest("[data-row]");
+      explanation.value = reason;
+      nextTick(positionBubble);
+    };
+    watch(() => aiCheck.diff, hideExplanation);
+
     /**
      * Put every arrow button level with the first highlighted piece of its change
      */
@@ -164,6 +220,7 @@ export default defineComponent({
       if (JSON.stringify(heights) !== JSON.stringify(stripeHeights.value)) {
         stripeHeights.value = heights;
       }
+      positionBubble();
     };
     let frame = 0;
     const scheduleLayout = () => {
@@ -215,12 +272,16 @@ export default defineComponent({
       }
       // images and formulas change height after the first render
       root.value.addEventListener("load", scheduleLayout, true);
+      window.addEventListener("scroll", positionBubble, true);
+      window.addEventListener("resize", positionBubble);
       resizeObserver = new ResizeObserver(scheduleLayout);
       resizeObserver.observe(root.value);
       scheduleLayout();
     });
     onBeforeUnmount(() => {
       cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", positionBubble, true);
+      window.removeEventListener("resize", positionBubble);
       if (resizeObserver) {
         resizeObserver.disconnect();
       }
@@ -238,6 +299,20 @@ export default defineComponent({
     return {
       root,
       rows,
+      bubble,
+      explanation,
+      explain,
+      hideExplanation,
+      leaveExplanation: ({ relatedTarget }: MouseEvent) => {
+        if (
+          !(
+            relatedTarget instanceof Node &&
+            bubble.value?.contains(relatedTarget)
+          )
+        ) {
+          hideExplanation();
+        }
+      },
       positions,
       stripeHeights,
       hoverId: computed(() => aiCheck.hoverId),
@@ -304,6 +379,38 @@ export default defineComponent({
 }
 .right {
   background: #fbfcfe;
+}
+.bubble {
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  right: 8px;
+  max-width: 330px;
+  padding-left: 14px;
+  filter: drop-shadow(0 3px 10px rgba(20, 45, 78, 0.2));
+}
+.bubble::before {
+  content: "";
+  position: absolute;
+  top: clamp(16px, var(--pointer), 100% - 16px);
+  left: 7px;
+  width: 14px;
+  height: 14px;
+  background: #17365b;
+  transform: translateY(-50%) rotate(45deg);
+}
+.reason {
+  position: relative;
+  max-height: calc(100vh - 16px);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  border-radius: 10px;
+  padding: 12px 16px;
+  background: #17365b;
+  color: #fff;
+  font: 14px/1.5 Roboto, Arial, sans-serif;
 }
 .stripe {
   position: relative;

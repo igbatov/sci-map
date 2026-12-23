@@ -73,7 +73,7 @@ exports.GetOnAiCheckRequest = (db) => functions
       const processCtx = {uid, nodeID, requestID, mode, model: ai.modelFor(mode, selection)};
       logger.info("GetOnAiCheckRequest: started", processCtx);
       try {
-        const aiContent = await ai.improveText(content, mode, selection);
+        const {aiContent, explanations} = await ai.improveText(content, mode, selection);
         if (!aiContent.trim()) {
           throw new Error("empty answer");
         }
@@ -84,6 +84,7 @@ exports.GetOnAiCheckRequest = (db) => functions
           mode,
           baseContent: content,
           aiContent,
+          ...(explanations && explanations.length ? {explanations} : {}),
           finishedAt: Date.now(),
         });
         logger.info("GetOnAiCheckRequest: finished", processCtx);

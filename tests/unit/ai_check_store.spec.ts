@@ -156,6 +156,31 @@ describe("aiCheck store", () => {
     expect(s.state.aiCheck.diff.changes.length).toEqual(2);
   });
 
+  it("only attaches reasons to facts results and never saves them", async () => {
+    const { s, saved } = makeStore();
+    for (const mode of ["facts", "language"]) {
+      await s.dispatch(`aiCheck/${actions.runCheck}`, { nodeID: "n1", mode });
+      sendResult({
+        requestID: "req1",
+        status: "done",
+        baseContent: BASE,
+        aiContent: AI,
+        explanations: [{ line: 3, text: "Reason for paragraph two" }]
+      });
+      const rows = s.state.aiCheck.diff.rows;
+      expect(rows[0].explanation).toBeUndefined();
+      expect(rows[1].explanation).toBe(
+        mode === "facts" ? "Reason for paragraph two" : undefined
+      );
+      if (mode === "facts") {
+        await s.dispatch(`aiCheck/${actions.applyAll}`);
+        expect(saved[0]).toBe(AI);
+        await s.dispatch(`aiCheck/${actions.toggleChange}`, 1);
+        await s.dispatch(`aiCheck/${actions.toggleChange}`, 2);
+      }
+    }
+  });
+
   it("applies, reverts and applies all changes", async () => {
     const { s, saved } = makeStore();
     await s.dispatch(`aiCheck/${actions.runCheck}`, {
