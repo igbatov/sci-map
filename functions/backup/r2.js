@@ -1,6 +1,8 @@
 const {PassThrough, Transform} = require('node:stream');
 const {pipeline} = require('node:stream/promises');
 const {createGzip} = require('node:zlib');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
 
 const buckets = {
   rtdb: 'sci-map-rtdb',
@@ -66,6 +68,34 @@ async function prune(s3, service) {
     await s3.deleteObject({Bucket: buckets[service], Key: item.key}).promise();
     bytes -= item.bytes;
   }
+  return list;
+}
+
+async function publishIndexes(s3, service, list) {
+  const rows = list.map((item) => ({...item, url: publicUrls[service] + item.key}));
+  const index = {version: 1, service, updatedAt: new Date().toISOString(), snapshots: rows};
+  const labels = {rtdb: 'Realtime Database', firestore: 'Firestore', storage: 'Storage'};
+  const values = {
+    title: labels[service],
+    latest: rows[0].url,
+    action: service === 'storage' ? 'Download latest manifest' : 'Download latest backup',
+    description: {
+      rtdb: 'Each download is a compressed JSON export of the entire database.',
+      firestore: 'Each download is a compressed NDJSON export of all documents and subcollections.',
+      storage: 'Each JSON manifest links to every file in the snapshot. Sizes include all linked files.',
+    }[service],
+    navigation: Object.entries(labels).map(([key, label]) =>
+      `<a href="${publicUrls[key]}index.html"${key === service ? ' aria-current="page"' : ''}>${label}</a>`
+    ).join(''),
+  };
+  const html = readFileSync(join(__dirname, 'catalog.html'), 'utf8')
+      .replace(/{{(\w+)}}/g, (_, key) => values[key]);
+  const put = (Key, ContentType, Body) => s3.putObject({
+    Bucket: buckets[service], Key, ContentType, Body, CacheControl: 'no-cache, max-age=0, must-revalidate',
+  }).promise();
+  // Publish the data before the page that reads it. Only include completed snapshots.
+  await put('index.json', 'application/json; charset=utf-8', JSON.stringify(index));
+  await put('index.html', 'text/html; charset=utf-8', html);
 }
 
 // A failed upstream read must abort multipart upload, never publish a partial snapshot.
@@ -93,8 +123,11 @@ async function saveDatabase(s3, service, id, source) {
   await upload(s3, {
     Bucket: buckets[service], Key: snapshotKey(service, id), ContentType: 'application/gzip',
   }, source, createGzip(), meter);
-  await prune(s3, service);
+  const retained = await prune(s3, service);
+  await publishIndexes(s3, service, retained);
   return {bytes};
 }
 
-module.exports = {buckets, publicUrls, connectR2, objects, snapshotKey, snapshots, upload, saveDatabase, prune};
+module.exports = {
+  buckets, publicUrls, connectR2, objects, snapshotKey, snapshots, upload, saveDatabase, prune, publishIndexes,
+};

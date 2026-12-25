@@ -1,4 +1,5 @@
 const {createInterface} = require('node:readline');
+const {lockPath} = require('./lock');
 
 const root = (project) => `projects/${project}/databases/(default)/documents`;
 const endpoint = (project) => 'https://firestore.googleapis.com/v1/' + root(project);
@@ -19,7 +20,10 @@ async function* documents(request, project, readTime) {
       do {
         const url = base + '/' + encodeURIComponent(id) + '?' + params;
         page = await (await request(url)).json();
-        yield* page.documents || [];
+        // Exclude the live lock from exports and from --replace deletion.
+        for (const doc of page.documents || []) {
+          if (doc.name !== root(project) + '/' + lockPath) yield doc;
+        }
         if (page.nextPageToken) params.set('pageToken', page.nextPageToken);
       } while (page.nextPageToken);
     }
@@ -69,6 +73,7 @@ async function restoreFirestore(request, project, stream, replace) {
       continue;
     }
     if (!entry.name.startsWith(source) || !entry.fields) throw new Error('Invalid Firestore document');
+    if (entry.name === source + lockPath) continue;
     const name = target + entry.name.slice(source.length);
     remapReferences(entry.fields, source, target);
     if (keep) keep.add(name);

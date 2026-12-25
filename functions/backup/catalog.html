@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} backups · SciMap</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0 auto; max-width: 920px; padding: 32px 5vw; background: #f6f8fa; color: #132c36;
+    font: 16px/1.5 system-ui, sans-serif; font-variant-numeric: tabular-nums }
+  header, section, footer, nav { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; justify-content: space-between }
+  header { border-bottom: 1px solid #cbd7dc; padding-bottom: 16px }
+  header strong { font-size: 19px; letter-spacing: -.5px }
+  a { color: #006b60; text-underline-offset: 3px }
+  nav a { font-size: 14px; color: #415e68; text-decoration: none }
+  nav a:hover, nav [aria-current] { color: #006b60; text-decoration: underline; text-decoration-thickness: 2px }
+  h1 { margin: 36px 0 0; letter-spacing: -.04em; font-size: clamp(26px, 5vw, 40px) }
+  p { color: #465f69; margin: 6px 0 22px }
+  section { justify-content: start; margin-bottom: 32px }
+  button, input, .primary { background: white; border: 1px solid #cbd7dc; color: inherit; border-radius: 7px;
+    font: inherit; padding: 7px 12px; cursor: pointer }
+  .primary { background: #006b60; color: white; border-color: transparent; font-weight: 600; text-decoration: none }
+  button:disabled { cursor: default; opacity: .5 }
+  .primary:hover { background: #00544b }
+  button:enabled:hover { border-color: #006b60 }
+  table { width: 100%; border-spacing: 0; background: white; margin: 12px 0; border: 1px solid #d8e2e6; border-radius: 10px }
+  th, td { text-align: right; padding: 12px 16px }
+  th { color: #45616d; font-size: 14px }
+  td { border-top: 1px solid #e2eaed }
+  th:first-child, td:first-child { text-align: left }
+  tbody tr:hover { background: #f1fbf8 }
+  #status, label, footer { font-size: 14px; color: #415e68 }
+  @media (max-width: 550px) {
+    body { padding: 20px 4vw }
+    th, td { padding: 10px 6px; font-size: 13px }
+    td:first-child { width: 42% }
+    td:nth-child(2) { white-space: nowrap }
+    nav { gap: 10px }
+  }
+</style>
+</head>
+<body>
+<header><strong>SciMap</strong><nav aria-label="Backup services">{{navigation}}</nav></header>
+<main>
+<h1>{{title}} backups</h1>
+<p>{{description}}</p>
+<section>
+  <a class="primary" href="{{latest}}" download>{{action}}</a>
+  <a href="index.json">JSON index</a>
+</section>
+<header>
+  <span id="status" role="status">Loading snapshots…</span>
+  <label>UTC date <input id="date" type="date"></label>
+</header>
+<noscript>Enable JavaScript to browse older snapshots or open the JSON index.</noscript>
+<table>
+  <thead><tr><th>Snapshot (UTC)</th><th>Size</th><th>File</th></tr></thead>
+  <tbody></tbody>
+</table>
+<footer><button id="newer" disabled>← Newer</button><button id="older" disabled>Older →</button></footer>
+</main>
+<script>
+  const statusLine = document.querySelector('#status');
+  const date = document.querySelector('#date');
+  const newer = document.querySelector('#newer');
+  const older = document.querySelector('#older');
+  const body = document.querySelector('tbody');
+  const pageSize = 25;
+  const formatter = new Intl.NumberFormat('en', {maximumFractionDigits: 2});
+  let snapshots = [];
+  let start = 0;
+
+  function size(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+    let unit = 0;
+    while (bytes >= 1000 && unit < units.length - 1) { bytes /= 1000; unit++; }
+    return formatter.format(bytes) + ' ' + units[unit];
+  }
+
+  function render() {
+    const list = date.value ? snapshots.filter(item => item.id.startsWith(date.value)) : snapshots;
+    const end = Math.min(start + pageSize, list.length);
+    statusLine.textContent = list.length ? (start + 1) + '–' + end + ' of ' + list.length + ' snapshots' : 'No snapshots for this date';
+    newer.disabled = start === 0;
+    older.disabled = end >= list.length;
+    body.replaceChildren();
+    for (const item of list.slice(start, end)) {
+      const row = body.insertRow();
+      row.insertCell().textContent = item.id.slice(0, 19).replace('T', ' ');
+      const bytes = row.insertCell();
+      bytes.textContent = size(item.bytes);
+      bytes.title = item.bytes + ' bytes';
+      const link = document.createElement('a');
+      link.href = './' + item.key;
+      link.download = '';
+      link.textContent = item.service === 'storage' ? 'Manifest' : 'Download';
+      link.setAttribute('aria-label', link.textContent + ' ' + item.id);
+      row.insertCell().append(link);
+    }
+  }
+
+  fetch('index.json', {cache: 'no-cache'}).then(response => {
+    if (!response.ok) throw new Error();
+    return response.json();
+  }).then(index => {
+    snapshots = index.snapshots;
+    date.onchange = () => { start = 0; render(); };
+    newer.onclick = () => { start -= pageSize; render(); };
+    older.onclick = () => { start += pageSize; render(); };
+    render();
+  }).catch(() => { statusLine.textContent = 'Unable to load the index. Please reload the page.'; });
+</script>
+</body>
+</html>

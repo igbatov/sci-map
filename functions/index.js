@@ -59,11 +59,12 @@ exports.onCommandSendDigest = GetOnCommandSendDigest(database, firestore, auth, 
 
 if (isProd && !isEmulator) {
   const {backup} = require('./backup')
+  const {timeoutSeconds} = require('./backup/lock')
   exports.backupToR2 = functions.runWith({
     secrets: ['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
     maxInstances: 1,
     memory: '2GB',
-    timeoutSeconds: 540,
+    timeoutSeconds,
   }).pubsub.schedule('*/10 * * * *').timeZone('UTC')
     .onRun(() => backup(admin.app(), process.env.GCLOUD_PROJECT, functions.logger))
 }

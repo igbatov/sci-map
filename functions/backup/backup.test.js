@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const {Readable, Writable} = require('node:stream');
 const {buffer} = require('node:stream/consumers');
 const {gunzipSync} = require('node:zlib');
-const {buckets, snapshots, snapshotKey, prune, saveDatabase} = require('./r2');
+const {buckets, publicUrls, snapshots, snapshotKey, prune, saveDatabase} = require('./r2');
+const {listSnapshots, readObject} = require('./reader');
 const {saveStorage, restoreStorage} = require('./storage');
 const {firestoreExport, restoreFirestore} = require('./firestore');
 const {realtimeExport, restoreRealtime} = require('./firebase');
@@ -14,8 +15,9 @@ const third = '2026-01-01T00:20:00.000Z';
 
 function memoryR2() {
   const data = Object.fromEntries(Object.values(buckets).map((bucket) => [bucket, new Map()]));
+  const writes = [];
   return {
-    data,
+    data, writes,
     listObjectsV2: ({Bucket, Prefix, ContinuationToken = 0}) => ({
       promise: async () => {
         const items = [...data[Bucket]].filter(([key]) => key.startsWith(Prefix));
@@ -26,7 +28,10 @@ function memoryR2() {
       },
     }),
     deleteObject: ({Bucket, Key}) => ({promise: async () => data[Bucket].delete(Key)}),
-    putObject: ({Bucket, Key, Body}) => ({promise: async () => data[Bucket].set(Key, Buffer.from(Body))}),
+    putObject: (params) => ({promise: async () => {
+      writes.push(params);
+      data[params.Bucket].set(params.Key, Buffer.from(params.Body));
+    }}),
     upload: ({Bucket, Key, Body}) => ({
       promise: async () => data[Bucket].set(Key, await buffer(Body)),
       abort: () => {},
@@ -37,6 +42,64 @@ function memoryR2() {
     }),
   };
 }
+
+function servePublicObjects(t, s3) {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, options) => {
+    assert.equal(options.redirect, 'error');
+    assert.equal(new Headers(options.headers).has('authorization'), false);
+    const service = Object.keys(publicUrls).find((name) => url.startsWith(publicUrls[name]));
+    assert.ok(service, 'request must stay on the public R2 hosts');
+    const bytes = s3.data[buckets[service]].get(url.slice(publicUrls[service].length));
+    return bytes ? new Response(bytes) : new Response(null, {status: 404});
+  };
+}
+
+test('each database publishes only retained snapshots, newest first, with working public reads', async (t) => {
+  const s3 = memoryR2();
+  servePublicObjects(t, s3);
+  for (const service of ['rtdb', 'firestore']) {
+    const data = s3.data[buckets[service]];
+    data.set(snapshotKey(service, first), {length: 10_000_000_000});
+    data.set('snapshots/v1/unrelated', Buffer.from('ignore'));
+    await saveDatabase(s3, service, second, Readable.from(['second']));
+    await saveDatabase(s3, service, third, Readable.from(['third']));
+    const rows = await listSnapshots(null, service);
+    assert.deepEqual(rows.map(row => row.id), [third, second]);
+    const index = JSON.parse(data.get('index.json'));
+    const latest = publicUrls[service] + rows[0].key;
+    assert.equal(index.snapshots[0].url, latest);
+    assert.ok(data.get('index.html').toString().includes(latest));
+    assert.ok(!data.get('index.html').toString().includes('{{'));
+    const download = await buffer(await readObject(null, service, rows[1].key));
+    assert.equal(gunzipSync(download).toString(), 'second');
+    await assert.rejects(readObject(null, service, snapshotKey(service, first)), /HTTP 404/);
+    const [json, html] = s3.writes.slice(-2);
+    assert.match(json.ContentType, /^application\/json/);
+    assert.match(html.ContentType, /^text\/html/);
+    assert.match(json.CacheControl, /no-cache/);
+    assert.match(html.CacheControl, /no-cache/);
+    index.snapshots[0].key = '../unexpected';
+    data.set('index.json', Buffer.from(JSON.stringify(index)));
+    await assert.rejects(listSnapshots(null, service), /Invalid .* snapshot entry/);
+  }
+});
+
+test('a failed index write surfaces the error and the next run includes the earlier backup', async () => {
+  const s3 = memoryR2();
+  const put = s3.putObject;
+  s3.putObject = params => params.Key === 'index.json' ?
+    {promise: async () => { throw new Error('index upload failed'); }} : put(params);
+  await assert.rejects(saveDatabase(s3, 'rtdb', first, Readable.from(['{}'])), /index upload failed/);
+  const data = s3.data[buckets.rtdb];
+  assert.ok(data.has(snapshotKey('rtdb', first)));
+  assert.ok(!data.has('index.html'));
+  s3.putObject = put;
+  await saveDatabase(s3, 'rtdb', second, Readable.from(['{}']));
+  assert.deepEqual(JSON.parse(data.get('index.json')).snapshots.map(row => row.id), [second, first]);
+  assert.ok(data.has('index.html'));
+});
 
 test('retention is per database, paginated, newest first and scoped to snapshot keys', async () => {
   const s3 = memoryR2();
@@ -75,6 +138,7 @@ test('Realtime Database keeps priorities and failure never replaces a good backu
   }
   await assert.rejects(saveDatabase(s3, 'rtdb', second, broken()), /lost connection/);
   assert.deepEqual(await snapshots(s3, 'rtdb'), [item]);
+  assert.equal(s3.writes.length, 2);
 });
 
 test('Firestore paginates at one time, restores raw types, nested documents and references', async () => {
@@ -117,7 +181,7 @@ test('Firestore paginates at one time, restores raw types, nested documents and 
   ]);
 });
 
-test('Storage reuses unchanged generations and can restore deleted and overwritten files', async () => {
+test('Storage reuses unchanged generations and can restore deleted and overwritten files', async (t) => {
   const s3 = memoryR2();
   const downloads = [];
   const versions = new Map([['folder/a', '1'], ['b', '2']]);
@@ -178,9 +242,26 @@ test('Storage reuses unchanged generations and can restore deleted and overwritt
   await restoreStorage(s3, oldest, target, true);
   assert.deepEqual(Object.fromEntries(restored), {'folder/a': '1old', b: '2old'});
 
+  servePublicObjects(t, s3);
+  const [publicLatest, , publicOldest] = await listSnapshots(null, 'storage');
+  assert.deepEqual(publicOldest, oldest);
+  assert.deepEqual(publicLatest, latest);
+  await restoreStorage(null, publicLatest, target, true);
+  assert.deepEqual(Object.fromEntries(restored), {'folder/a': '3new', c: '4new'});
+
+  const {main} = require('./cli');
+  const output = [];
+  await main(['list', 'storage', '--public'], assert.fail, line => output.push(line));
+  assert.equal(output.length, 4);
+  assert.ok(output[1].endsWith(publicUrls.storage + latest.key));
+  await main(['restore', 'storage', first, '--bucket', 'target.appspot.com', '--public'],
+      assert.fail, line => output.push(line));
+  assert.match(output.at(-1), /Preview only/);
+
   versions.set('c', '5');
   source.file = () => ({createReadStream: () => { throw new Error('generation unavailable'); }});
   await assert.rejects(saveStorage(s3, source, 'next'), /generation unavailable/);
+  assert.deepEqual(await listSnapshots(null, 'storage'), [latest, middle, oldest]);
   assert.equal([...s3.data[buckets.storage].keys()].filter((key) => key.startsWith('snapshots/')).length, 3);
 });
 

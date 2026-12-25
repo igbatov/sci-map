@@ -1,7 +1,9 @@
 const {createHash} = require('node:crypto');
 const {Transform} = require('node:stream');
 const {pipeline} = require('node:stream/promises');
-const {buckets, publicUrls, objects, snapshotKey, upload} = require('./r2');
+const {buffer} = require('node:stream/consumers');
+const {readObject} = require('./reader');
+const {buckets, publicUrls, objects, snapshotKey, snapshots, upload, publishIndexes} = require('./r2');
 
 const Bucket = buckets.storage;
 const blobPrefix = 'objects/v1/';
@@ -77,12 +79,12 @@ async function saveStorage(s3, bucket, id) {
     Bucket, Key: snapshotKey('storage', id, bytes),
     ContentType: 'application/json', Body: JSON.stringify(manifest),
   }).promise();
+  await publishIndexes(s3, 'storage', await snapshots(s3, 'storage'));
   return {files: entries.length, uploaded: missing.length, bytes};
 }
 
 async function restoreStorage(s3, snapshot, bucket, replace) {
-  const {Body} = await s3.getObject({Bucket, Key: snapshot.key}).promise();
-  const manifest = JSON.parse(Body);
+  const manifest = JSON.parse(await buffer(await readObject(s3, 'storage', snapshot.key)));
   if (manifest.version !== 1 || manifest.id !== snapshot.id || !Array.isArray(manifest.files)) {
     throw new Error('Invalid Storage manifest');
   }
@@ -98,7 +100,7 @@ async function restoreStorage(s3, snapshot, bucket, replace) {
   if (bytes !== snapshot.bytes || bytes !== manifest.bytes) throw new Error('Storage manifest size mismatch');
 
   await parallel(manifest.files, async ({name, key, metadata, size}) => {
-    const source = s3.getObject({Bucket, Key: key}).createReadStream();
+    const source = await readObject(s3, 'storage', key);
     await pipeline(source, checkLength(size), bucket.file(name).createWriteStream({metadata}));
   });
   if (replace) {

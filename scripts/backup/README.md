@@ -10,10 +10,31 @@ the emulator do not register this R2 job.
 | Default Firestore database | `sci-map-firestore` | Gzipped newline-delimited JSON with typed REST fields, including subcollections | 10 GB |
 | Default Storage bucket | `sci-map-storage` | JSON manifest linking every file in that snapshot | All manifests and versions |
 
-**Public access** — Anyone with a snapshot URL can download its contents,
+**Public access** — Anyone can discover and download every indexed snapshot,
 including user data protected by Firebase rules and Storage metadata such as
 download tokens. The URLs use the public R2 hosts in the [project README](../../README.md#public-backup).
 Keep write access and all credentials private. Check what is in the databases before deploying.
+
+## Browse and download
+
+Open the [public backup pages](../../README.md#public-backup) for a direct
+download of the latest snapshot, date filtering in UTC and older downloads.
+For Storage, each download is a manifest with a public URL for every file.
+The public bucket root does not list files. Use the explicit `/index.html` path.
+
+Each service publishes `index.json` and `index.html` after its own successful
+upload and any retention cleanup. The first run includes existing snapshots.
+The JSON object contains `version`, `service`, `updatedAt` and a newest-first
+`snapshots` array. Each entry includes the UTC `id`, `service`, `key`, `url`,
+`bytes` and `storedBytes`. This command prints the latest Firestore download URL.
+
+```sh
+curl -fsS https://pub-ed72dc28c46444568d9290231d4f19d7.r2.dev/index.json | jq -r '.snapshots[0].url'
+```
+
+If publishing an index fails, the job reports the failure and the next successful
+run rebuilds it from R2. Cloudflare [rate limits public development URLs](https://developers.cloudflare.com/r2/buckets/public-buckets/#public-development-url).
+For heavy use, configure custom domains and update `publicUrls`.
 
 ## Enable the schedule
 
@@ -23,7 +44,8 @@ Keep write access and all credentials private. Check what is in the databases be
 2. Create [R2 S3 credentials](https://developers.cloudflare.com/r2/api/tokens/)
    scoped to these buckets with Object Read & Write. The job needs to list,
    upload and delete objects. The Firebase runtime service account needs read
-   access to all three Firebase services.
+   access to all three Firebase services and permission to create, update and
+   delete the Firestore document `_backupLocks/backupToR2`.
 3. From the repository root with Node 22 and the Firebase CLI, install the
    Functions dependencies, supply the Cloudflare account ID and S3 keys at the
    prompts, then deploy just the new function.
@@ -43,12 +65,27 @@ separately. With no file changes the second Storage result should have
 Each run has one UTC ID. The services are read independently, so the ID does
 not represent a transaction across services.
 
+## Overlapping runs
+
+Manual and scheduled runs acquire the same lock in a Firestore transaction.
+If the lock is active when an invocation starts, it logs
+`Backup already running, skipping` and exits without starting any transfers.
+If Firestore cannot confirm ownership, the entire run fails.
+
+The owner releases the lock on success or failure. If the process is killed,
+the next invocation can replace the lock once it is 9 minutes 30 seconds old,
+using Firestore server time. This gives the 9-minute function timeout a
+30-second margin. Firestore exports and restores ignore the lock document,
+including when restoring with `--replace`.
+
 ## List and restore locally
 
-Use the same Functions dependencies. Export `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`
-and `R2_SECRET_ACCESS_KEY` in your shell. Read-only R2 credentials are enough
-for both commands. The CLI reads from the authenticated S3 API even when the
-public host is unavailable.
+Node 22 can list backups and preview restores without Cloudflare or Firebase
+credentials. Install the Functions dependencies before applying a restore.
+By default, the CLI uses the public indexes and downloads. If all three R2
+environment variables are set, it uses the authenticated S3 API instead.
+Read-only R2 credentials suffice for this mode. Append `--public` to either
+command to force public reads.
 
 ```sh
 node functions/backup/cli.js list
@@ -109,6 +146,6 @@ Firestore uses [recursive listing at a fixed read time](https://firebase.google.
 The single RTDB root export and restore must fit the
 [256 MB REST limits](https://firebase.google.com/docs/database/usage/limits).
 Monitor the 540-second function timeout, especially during the initial Storage
-copy. The job runs at moqst one instance at a time.
+copy. The function also has `maxInstances` set to 1.
 
 Run the offline tests with `node --test functions/backup/*.test.js`.

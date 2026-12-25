@@ -2,8 +2,13 @@ const {connectR2, saveDatabase} = require('./r2');
 const {firebaseRequest, realtimeExport} = require('./firebase');
 const {firestoreExport} = require('./firestore');
 const {saveStorage} = require('./storage');
+const {withBackupLock} = require('./lock');
 
-async function backup(app, project, logger) {
+function backup(app, project, logger) {
+  return withBackupLock(app.firestore(), logger, () => runBackup(app, project, logger));
+}
+
+async function runBackup(app, project, logger) {
   const s3 = connectR2();
   const id = new Date().toISOString();
   const request = firebaseRequest(app.options.credential);

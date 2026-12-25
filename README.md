@@ -319,8 +319,21 @@ https://firebase.google.com/docs/hosting/github-integration
 ## Backups
 The [R2 backup and restore guide](scripts/backup/README.md) covers the production
 10-minute schedule, R2 credentials, retention and local restore commands.
-Run `node functions/backup/cli.js list` with R2 credentials to see snapshot
-IDs, sizes and public links. Full snapshots include data restricted by Firebase rules.
+
+### Public backup
+
+Browse snapshots by UTC date, download the latest backup or use the JSON indexes
+in scripts. The first successful run after deployment publishes these links.
+
+| Service | Browse snapshots | JSON index |
+| --- | --- | --- |
+| Realtime Database | [Downloads](https://pub-c6344c8891544d64a45c3766885f1534.r2.dev/index.html) | [index.json](https://pub-c6344c8891544d64a45c3766885f1534.r2.dev/index.json) |
+| Firestore | [Downloads](https://pub-ed72dc28c46444568d9290231d4f19d7.r2.dev/index.html) | [index.json](https://pub-ed72dc28c46444568d9290231d4f19d7.r2.dev/index.json) |
+| Storage | [File manifests](https://pub-31cc1095893340749dd923fb234b237b.r2.dev/index.html) | [index.json](https://pub-31cc1095893340749dd923fb234b237b.r2.dev/index.json) |
+
+Run `node functions/backup/cli.js list` to see snapshot IDs, sizes and public links
+without R2 credentials. **Anyone can download the indexed data**, including
+fields normally restricted by Firebase rules and Storage download tokens.
 
 ### Run an R2 backup manually
 
@@ -334,16 +347,12 @@ copies only new or changed files and creates a complete snapshot manifest.
    for `backupToR2`. Look for an `R2 backup complete` entry for each of
    `rtdb`, `firestore` and `storage` with the same snapshot ID.
 
+If another backup holds the lock when the function starts, it logs
+`Backup already running, skipping` and exits without creating a snapshot.
+
 ### Native Firebase Realtime Database
 Backups can be configured from the firebase UI
 You can also create backup manually from the firebase UI
-
-#### Public backup
-
-Every one can access backups of scimap databases and storage on:
-- https://pub-ed72dc28c46444568d9290231d4f19d7.r2.dev for firestore
-- https://pub-c6344c8891544d64a45c3766885f1534.r2.dev for realtime database
-- https://pub-31cc1095893340749dd923fb234b237b.r2.dev for storage
 
 ### Firestore
 
