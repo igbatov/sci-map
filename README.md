@@ -317,9 +317,34 @@ gcloud storage cp \~/Downloads/Path_integral_example.gif       gs://sci-map-cdn/
 https://firebase.google.com/docs/hosting/github-integration
 
 ## Backups
-### Realtime Database
+The [R2 backup and restore guide](scripts/backup/README.md) covers the production
+10-minute schedule, R2 credentials, retention and local restore commands.
+Run `node functions/backup/cli.js list` with R2 credentials to see snapshot
+IDs, sizes and public links. Full snapshots include data restricted by Firebase rules.
+
+### Run an R2 backup manually
+
+Once `backupToR2` is deployed, you can start an extra backup of Realtime Database,
+Firestore and Storage without changing the 10-minute schedule. Storage still
+copies only new or changed files and creates a complete snapshot manifest.
+
+1. Open [Cloud Scheduler for sci-map-1982](https://console.cloud.google.com/cloudscheduler?project=sci-map-1982).
+2. Select `firebase-schedule-backupToR2-us-central1` and click **Force run**.
+3. Check the [Firebase Functions logs](https://console.firebase.google.com/project/sci-map-1982/functions/logs)
+   for `backupToR2`. Look for an `R2 backup complete` entry for each of
+   `rtdb`, `firestore` and `storage` with the same snapshot ID.
+
+### Native Firebase Realtime Database
 Backups can be configured from the firebase UI
 You can also create backup manually from the firebase UI
+
+#### Public backup
+
+Every one can access backups of scimap databases and storage on:
+- https://pub-ed72dc28c46444568d9290231d4f19d7.r2.dev for firestore
+- https://pub-c6344c8891544d64a45c3766885f1534.r2.dev for realtime database
+- https://pub-31cc1095893340749dd923fb234b237b.r2.dev for storage
+
 ### Firestore
 
 #### Backups from gc console—https://cloud.google.com/firestore/docs/backups?hl=en

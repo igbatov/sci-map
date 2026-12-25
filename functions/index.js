@@ -57,6 +57,17 @@ exports.onCommandRestore = GetOnCommandRestore(firestore, database)
 exports.onCommandBackupIpfs = GetOnCommandBackupIpfs(firestore, database, isProd, isEmulator)
 exports.onCommandSendDigest = GetOnCommandSendDigest(database, firestore, auth, isProd)
 
+if (isProd && !isEmulator) {
+  const {backup} = require('./backup')
+  exports.backupToR2 = functions.runWith({
+    secrets: ['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
+    maxInstances: 1,
+    memory: '2GB',
+    timeoutSeconds: 540,
+  }).pubsub.schedule('*/10 * * * *').timeZone('UTC')
+    .onRun(() => backup(admin.app(), process.env.GCLOUD_PROJECT, functions.logger))
+}
+
 // [START everyHalfHourCrontab]
 exports.everyHalfHourCrontab = functions.pubsub.schedule('*/30 * * * *')
   .timeZone('UTC')
