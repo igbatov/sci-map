@@ -14,7 +14,7 @@ const publicUrls = {
   firestore: 'https://pub-ed72dc28c46444568d9290231d4f19d7.r2.dev/',
   storage: 'https://pub-31cc1095893340749dd923fb234b237b.r2.dev/',
 };
-const limit = 10_000_000_000;
+const limit = 3_000_000_000;
 const prefix = 'snapshots/v1/';
 
 function connectR2(env = process.env) {
