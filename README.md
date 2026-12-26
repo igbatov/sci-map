@@ -317,26 +317,29 @@ gcloud storage cp \~/Downloads/Path_integral_example.gif       gs://sci-map-cdn/
 https://firebase.google.com/docs/hosting/github-integration
 
 ## Backups
-The [R2 backup and restore guide](scripts/backup/README.md) covers the production
-schedule, R2 credentials, retention and local restore commands.
+The [backup and restore guide](scripts/backup/README.md) covers setup, retention
+and local restore commands. The production job sends Realtime Database and
+Firestore snapshots to Cloudflare R2 and Filebase IPFS. Storage stays on R2.
 
 ### Backup strategy
 
 Edit [functions/backup/config.js](functions/backup/config.js) to configure the
-production R2 job. Each database is checked independently.
+production job. Each database is checked independently.
 
 | Setting | Default | Options and behavior |
 | --- | --- | --- |
 | `rtdb` | `'sha256'` | `'sha256'` downloads the root and compares its contents. `'etag'` checks Firebase's ETag first to avoid downloading unchanged data. |
 | `firestore` | `'trigger'` | `'trigger'` checks a change marker and skips quiet scans. `'sha256'` reads all documents each time and compares their contents. |
 | `frequencyMinutes` | `10` | Positive whole minutes between scheduled checks for all three services. |
-| `bucketSizeGB` | `3` | Maximum total compressed snapshot size in **each** database bucket, in decimal GB. Oldest snapshots expire first. |
+| `bucketSizeGB` | `3` | Maximum total compressed size per database on each provider, in decimal GB. Oldest snapshots expire first. |
+| `maxFiles` | `{r2: Infinity, ipfs: 490}` | R2 has no file count limit. The shared IPFS bucket includes both databases and both index files. |
 
 Storage keeps every manifest and file version. A database check that finds no
 change keeps the existing snapshot and download link. Switching comparison
 methods creates a fresh baseline on the next successful check.
 
-**Deploy both functions** for the initial setup and after config changes.
+Follow the [provider setup and migration steps](scripts/backup/README.md#enable-the-schedule)
+before the first deployment. **Deploy both functions** after config changes.
 Deploy the change tracker first so Firestore writes are tracked before the
 scheduler starts using the marker.
 
@@ -353,7 +356,8 @@ See [comparison costs and recovery](scripts/backup/README.md#change-detection).
 ### Public backup
 
 Browse snapshots by UTC date, download the latest backup or use the JSON indexes
-in scripts. The first successful run after deployment publishes these links.
+in scripts. [Open the IPFS catalog](https://pub-c6344c8891544d64a45c3766885f1534.r2.dev/ipfs.html)
+for Realtime Database and Firestore snapshots, or use the R2 catalogs below.
 
 | Service | Browse snapshots | JSON index |
 | --- | --- | --- |
@@ -365,7 +369,7 @@ Run `node functions/backup/cli.js list` to see snapshot IDs, sizes and public li
 without R2 credentials. **Anyone can download the indexed data**, including
 fields normally restricted by Firebase rules and Storage download tokens.
 
-### Run an R2 backup manually
+### Run a backup manually
 
 Once `backupToR2` is deployed, you can start an extra check of Realtime Database,
 Firestore and Storage without changing the schedule. Storage still
@@ -374,9 +378,9 @@ copies only new or changed files and creates a complete snapshot manifest.
 1. Open [Cloud Scheduler for sci-map-1982](https://console.cloud.google.com/cloudscheduler?project=sci-map-1982).
 2. Select `firebase-schedule-backupToR2-us-central1` and click **Force run**.
 3. Check the [Firebase Functions logs](https://console.firebase.google.com/project/sci-map-1982/functions/logs)
-   for `backupToR2`. Look for `R2 backup complete` or `R2 backup unchanged`
-   for each service with the same run ID. An unchanged database logs its
-   existing `snapshotId`. Force run applies the same comparison methods.
+   for `backupToR2`. Look for `R2 backup complete` and `IPFS backup complete`
+   or the corresponding `backup unchanged` messages with the same run ID.
+   An unchanged database logs its existing `snapshotId`. Force run applies the same comparison methods.
 
 If another backup holds the lock when the function starts, it logs
 `Backup already running, skipping` and exits without creating a snapshot.
@@ -458,8 +462,8 @@ See the official firebase documentation for this step.
 Let's say the name of the project will by "sci-map-stg".
 ## 2. Create Realtime Database in a firebase project
 See the official firebase documentation for this step.
-Optionally import data from scimap.org backup
-(take a link to the latest backup at https://github.com/igbatov/scimap-backup-list/blob/main/backup-list.json)
+Optionally download the latest [Realtime Database backup](#public-backup)
+and decompress the JSON file before importing it.
 ## 3. Create Google Authentication in firebase
 See the official firebase documentation for this step.
 ## 4. Create Firestore in firebase

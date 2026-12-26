@@ -3,8 +3,9 @@ const assert = require('node:assert/strict');
 const {Readable, Writable} = require('node:stream');
 const {buffer} = require('node:stream/consumers');
 const {gunzipSync} = require('node:zlib');
-const {buckets, publicUrls, snapshots, snapshotKey, prune, saveDatabase, backupIfChanged} = require('./r2');
-const {prepareRealtime, prepareFirestore} = require('./strategies');
+const {buckets, publicUrls, snapshots, snapshotKey, prune, r2Provider} = require('./r2');
+const {backupDatabase} = require('./database');
+const {getRealtimeMeta, getFirestoreMeta} = require('./strategies');
 const {recordChange, markerPath} = require('./changes');
 const {lockPath} = require('./lock');
 const config = require('./config');
@@ -17,8 +18,21 @@ const first = '2026-01-01T00:00:00.000Z';
 const second = '2026-01-01T00:10:00.000Z';
 const third = '2026-01-01T00:20:00.000Z';
 
-function memoryR2() {
-  const data = Object.fromEntries(Object.values(buckets).map((bucket) => [bucket, new Map()]));
+async function backupIfChanged(s3, service, id, getCurrentSnapshot) {
+  let result;
+  await backupDatabase([r2Provider(s3)], service, id, getCurrentSnapshot, (name, db, error, stats) => {
+    if (error) throw error;
+    result = stats;
+  });
+  return result;
+}
+
+function saveDatabase(s3, service, id, source) {
+  return backupIfChanged(s3, service, id, () => ({source}));
+}
+
+function memoryS3(bucketNames = Object.values(buckets)) {
+  const data = Object.fromEntries(bucketNames.map((bucket) => [bucket, new Map()]));
   const writes = [];
   const metadata = new Map();
   return {
@@ -46,7 +60,10 @@ function memoryR2() {
       abort: () => {},
     }),
     getObject: ({Bucket, Key}) => ({
-      promise: async () => ({Body: data[Bucket].get(Key)}),
+      promise: async () => {
+        if (!data[Bucket].has(Key)) throw Object.assign(new Error('Not found'), {statusCode: 404});
+        return {Body: data[Bucket].get(Key)};
+      },
       createReadStream: () => Readable.from([data[Bucket].get(Key)]),
     }),
   };
@@ -66,7 +83,7 @@ function servePublicObjects(t, s3) {
 }
 
 test('each database publishes only retained snapshots, newest first, with working public reads', async (t) => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   servePublicObjects(t, s3);
   for (const service of ['rtdb', 'firestore']) {
     const data = s3.data[buckets[service]];
@@ -96,7 +113,7 @@ test('each database publishes only retained snapshots, newest first, with workin
 });
 
 test('a failed index write surfaces the error and the next run includes the earlier backup', async () => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   const put = s3.putObject;
   s3.putObject = params => params.Key === 'index.json' ?
     {promise: async () => { throw new Error('index upload failed'); }} : put(params);
@@ -111,7 +128,7 @@ test('a failed index write surfaces the error and the next run includes the earl
 });
 
 test('retention is per database, paginated, newest first and scoped to snapshot keys', async () => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   for (const service of ['firestore', 'rtdb']) {
     const data = s3.data[buckets[service]];
     const budget = config.bucketSizeGB * 1e9;
@@ -130,7 +147,7 @@ test('retention is per database, paginated, newest first and scoped to snapshot 
 });
 
 test('Realtime Database keeps priorities and failure never replaces a good backup', async () => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   const data = JSON.stringify({x: {'.value': 'yes', '.priority': 1}});
   const target = 'https://demo-default-rtdb.europe-west1.firebasedatabase.app';
   const source = await realtimeExport(async (url) => {
@@ -155,7 +172,7 @@ test('Realtime Database keeps priorities and failure never replaces a good backu
 });
 
 test('Firestore paginates at one time, restores raw types, nested documents and references', async () => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   const root = 'projects/source/databases/(default)/documents/';
   const target = root.replace('source', 'destination');
   const fields = {
@@ -195,7 +212,7 @@ test('Firestore paginates at one time, restores raw types, nested documents and 
 });
 
 test('Storage reuses unchanged generations and can restore deleted and overwritten files', async (t) => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   const downloads = [];
   const versions = new Map([['folder/a', '1'], ['b', '2']]);
   let label = 'old';
@@ -280,7 +297,7 @@ test('Storage reuses unchanged generations and can restore deleted and overwritt
 
 test('CLI lists sizes and public links, previews by default and rejects ambiguous destinations', async () => {
   const {main} = require('./cli');
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   const output = [];
   const run = (...args) => main(args, () => s3, (line) => output.push(line));
   const key = snapshotKey('storage', first, 777);
@@ -330,11 +347,11 @@ test('Firestore replacement deletes extras only after successful writes', async 
 });
 
 test('RTDB SHA-256 ignores key order, preserves priority and large numbers, and handles missing archives', async () => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   const url = 'https://demo.firebaseio.com';
   let value = '{"a":{".value":1,".priority":2},"b":9007199254740992}';
-  const run = id => backupIfChanged(s3, 'rtdb', id, previous =>
-    prepareRealtime(async () => new Response(value), url, 'sha256', previous));
+  const run = id => backupIfChanged(s3, 'rtdb', id, () =>
+    getRealtimeMeta(async () => new Response(value), url, 'sha256'));
   await run(first);
   const data = s3.data[buckets.rtdb];
   assert.equal(gunzipSync(data.get(snapshotKey('rtdb', first))).toString(), value);
@@ -350,7 +367,7 @@ test('RTDB SHA-256 ignores key order, preserves priority and large numbers, and 
 });
 
 test('RTDB ETag checks silent responses and records the tag from the actual export', async () => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   const base = 'https://demo.firebaseio.com';
   let silent = 'a';
   let full = 'a';
@@ -363,8 +380,8 @@ test('RTDB ETag checks silent responses and records the tag from the actual expo
     downloads++;
     return new Response('null', {headers: full ? {etag: full} : {}});
   };
-  const run = id => backupIfChanged(s3, 'rtdb', id, previous =>
-    prepareRealtime(request, base, 'etag', previous));
+  const run = id => backupIfChanged(s3, 'rtdb', id, () =>
+    getRealtimeMeta(request, base, 'etag'));
   await run(first);
   assert.ok((await run(second)).skipped);
   assert.equal(downloads, 1);
@@ -381,8 +398,37 @@ test('RTDB ETag checks silent responses and records the tag from the actual expo
   assert.equal(downloads, 4);
 });
 
+test('each provider compares its own last backup with the ETag of the actual export', async () => {
+  const {ipfsProvider} = require('./ipfs');
+  const r2 = r2Provider(memoryS3());
+  const {s3, files} = memoryIPFS();
+  const ipfs = ipfsProvider(s3);
+  const results = {};
+  const report = (name, service, error, stats) => {
+    assert.ifError(error);
+    results[name] = stats;
+  };
+  const run = (providers, id, probe, actual) => {
+    const request = async url => url.endsWith('print=silent') ?
+      new Response(null, {headers: {etag: probe}}) :
+      new Response(JSON.stringify(actual), {headers: {etag: actual}});
+    return backupDatabase(providers, 'rtdb', id,
+        () => getRealtimeMeta(request, 'https://demo.firebaseio.com', 'etag'), report);
+  };
+  await run([r2], first, 'a', 'a');
+  await run([ipfs], second, 'b', 'b');
+
+  // The probe matches R2, but the download matches IPFS.
+  await run([r2, ipfs], third, 'a', 'b');
+  assert.deepEqual(results.IPFS, {skipped: true, snapshotId: second});
+  assert.ok(results.R2.bytes);
+  assert.equal(files.size, 1);
+  assert.deepEqual(r2.s3.data[buckets.rtdb].get(snapshotKey('rtdb', third)),
+      files.get(snapshotKey('rtdb', second)));
+});
+
 test('Firestore SHA-256 skips unchanged content, ignores header and field order, and detects deletion', async () => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   let fields = {x: {integerValue: '1'}, y: {booleanValue: false}};
   const times = [];
   const request = async (url, options) => {
@@ -391,8 +437,8 @@ test('Firestore SHA-256 skips unchanged content, ignores header and field order,
     const name = 'projects/demo/databases/(default)/documents/parent/a/child/b';
     return Response.json({documents: fields ? [{name, fields}] : []});
   };
-  const run = (id, max) => backupIfChanged(s3, 'firestore', id, previous =>
-    prepareFirestore(request, 'demo', null, id, 'sha256', previous, max));
+  const run = (id, max) => backupIfChanged(s3, 'firestore', id, () =>
+    getFirestoreMeta(request, 'demo', null, id, 'sha256', max));
   await run(first);
   assert.deepEqual(times, [first]);
   const data = s3.data[buckets.firestore];
@@ -411,7 +457,7 @@ test('Firestore SHA-256 skips unchanged content, ignores header and field order,
 });
 
 test('trigger ignores internal writes, skips quiet scans and preserves changes arriving mid-export', async () => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   let marker;
   const db = {doc(path) {
     assert.equal(path, markerPath);
@@ -436,8 +482,8 @@ test('trigger ignores internal writes, skips quiet scans and preserves changes a
       name: 'projects/demo/databases/(default)/documents/' + path,
     }))});
   };
-  const run = id => backupIfChanged(s3, 'firestore', id, previous =>
-    prepareFirestore(request, 'demo', db, id, 'trigger', previous));
+  const run = id => backupIfChanged(s3, 'firestore', id, () =>
+    getFirestoreMeta(request, 'demo', db, id, 'trigger'));
   await run(first);
   await recordChange(db, lockPath);
   await recordChange(db, markerPath);
@@ -455,11 +501,11 @@ test('trigger ignores internal writes, skips quiet scans and preserves changes a
 });
 
 test('failed exports retry and an interrupted index publication is repaired on a skip', async () => {
-  const s3 = memoryR2();
+  const s3 = memoryS3();
   const url = 'https://demo.firebaseio.com';
   let body = '{"a":1}';
-  const run = id => backupIfChanged(s3, 'rtdb', id, previous =>
-    prepareRealtime(async () => new Response(body), url, 'sha256', previous));
+  const run = id => backupIfChanged(s3, 'rtdb', id, () =>
+    getRealtimeMeta(async () => new Response(body), url, 'sha256'));
   await run(first);
   body = '{';
   await assert.rejects(run(second), SyntaxError);
@@ -471,4 +517,154 @@ test('failed exports retry and an interrupted index publication is repaired on a
   assert.ok((await run(third)).skipped);
   assert.equal(JSON.parse(s3.data[buckets.rtdb].get('index.json')).snapshots[0].id, second);
   assert.equal((await snapshots(s3, 'rtdb')).length, 2);
+});
+
+function memoryIPFS() {
+  const s3 = memoryS3(['scimap-backup']);
+  const files = s3.data['scimap-backup'];
+  const head = s3.headObject;
+  s3.headObject = params => ({promise: async () => {
+    const {Metadata} = await head(params).promise();
+    const cid = 'bafy' + Buffer.from(params.Key).toString('hex');
+    return {Metadata: {...Metadata, cid}};
+  }});
+  return {s3, files};
+}
+
+test('one scheduled export per database feeds both providers, with Storage only on R2', async t => {
+  const {runBackup} = require('./index');
+  const r2 = memoryS3();
+  const {s3, files} = memoryIPFS();
+  const db = {doc: () => ({get: async () => ({
+    exists: true, get: () => 'unchanged', readTime: {seconds: 1767225600, nanoseconds: 0},
+  })})};
+  const app = {
+    options: {
+      credential: {getAccessToken: async () => ({expires_in: 3600, access_token: 'test'})},
+      databaseURL: 'https://demo.firebaseio.com',
+    },
+    firestore: () => db,
+    storage: () => ({bucket: () => ({name: 'storage', getFiles: async () => [[], null]})}),
+  };
+  let scans = 0;
+  let downloads = 0;
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async url => {
+    if (url.endsWith(':listCollectionIds')) {
+      scans++;
+      return Response.json({collectionIds: []});
+    }
+    assert.equal(url, app.options.databaseURL + '/.json?format=export');
+    downloads++;
+    return Response.json({a: 1});
+  };
+  const logs = [];
+  const logger = {info: (message, stats) => logs.push({message, ...stats}), error: assert.fail};
+  const run = () => runBackup(app, 'demo', logger, () => r2, () => s3);
+  await run();
+  assert.equal(files.size, 4);
+  assert.equal((await snapshots(r2, 'storage')).length, 1);
+  const index = JSON.parse(files.get('index.json'));
+  const html = files.get('index.html').toString();
+  const published = logs.find(log => log.service === 'indexes');
+  const redirect = r2.data[buckets.rtdb].get('ipfs.html').toString();
+  assert.ok(redirect.includes(`content="0; url=${published.html}"`));
+  assert.ok(redirect.includes(`href="${published.json}"`));
+  assert.ok(html.includes(published.json));
+  assert.match(published.html, /^https:\/\/ipfs\.filebase\.io\/ipfs\/bafy/);
+  assert.doesNotMatch(html, /{{|r2\.dev/);
+  assert.deepEqual(index.snapshots.map(row => row.service).sort(), ['firestore', 'rtdb']);
+  for (const row of index.snapshots) {
+    assert.deepEqual(files.get(row.key), r2.data[buckets[row.service]].get(row.key));
+    assert.equal(row.url, 'https://ipfs.filebase.io/ipfs/' + row.cid);
+    assert.ok(html.includes(row.url));
+  }
+  files.delete('index.html');
+  await run();
+  assert.ok(files.has('index.html'));
+  assert.equal(scans, 1);
+  assert.equal(downloads, 2);
+  assert.equal(logs.filter(log => log.skipped).length, 4);
+});
+
+test('IPFS counts both indexes and legacy files, preserves each latest and leaves R2 unlimited', async () => {
+  const {publishIPFS} = require('./ipfs');
+  const {s3, files} = memoryIPFS();
+  const r2 = memoryS3();
+  const quiet = snapshotKey('firestore', first);
+  files.set(quiet, Buffer.from('quiet'));
+  files.set('db/legacy.json', Buffer.from('legacy'));
+  for (let i = 0; i < 492; i++) {
+    const key = snapshotKey('rtdb', new Date(Date.parse(second) + i).toISOString());
+    files.set(key, Buffer.from('snapshot'));
+    r2.data[buckets.rtdb].set(key, Buffer.from('snapshot'));
+  }
+  await publishIPFS(s3);
+  assert.equal(files.size, 490);
+  assert.ok(files.has(quiet));
+  assert.ok(files.has('db/legacy.json'));
+  assert.ok(!files.has(snapshotKey('rtdb', second)));
+  const rows = JSON.parse(files.get('index.json')).snapshots;
+  assert.equal(rows.length, 487);
+  assert.ok(rows.every(row => files.has(row.key)));
+  assert.equal(rows.at(-1).key, quiet);
+  assert.equal((await prune(r2, 'rtdb')).length, 492);
+});
+
+test('one failed upload leaves the other intact and retries only the missing copy', async () => {
+  const {ipfsProvider} = require('./ipfs');
+  const {randomBytes} = require('node:crypto');
+  const r2 = memoryS3();
+  const {s3, files} = memoryIPFS();
+  const providers = [ipfsProvider(s3), r2Provider(r2)];
+  const errors = [];
+  const report = (provider, service, error) => {
+    if (error) errors.push([provider, error.message]);
+  };
+  const content = randomBytes(512 * 1024);
+  const run = id => backupDatabase(providers, 'rtdb', id, () => ({
+    source: [content], comparison: 'same',
+  }), report);
+  const upload = s3.upload;
+  s3.upload = () => ({promise: async () => { throw new Error('offline'); }, abort() {}});
+  await run(first);
+  assert.deepEqual(errors, [['IPFS', 'offline']]);
+  assert.equal(files.size, 0);
+  const archive = r2.data[buckets.rtdb].get(snapshotKey('rtdb', first));
+  assert.deepEqual(gunzipSync(archive), content);
+  s3.upload = upload;
+  await run(second);
+  assert.equal((await snapshots(r2, 'rtdb')).length, 1);
+  assert.deepEqual(files.get(snapshotKey('rtdb', second)), archive);
+});
+
+test('IPFS repairs missing CID metadata on retry without publishing broken links', async () => {
+  const {publishIPFS} = require('./ipfs');
+  const {s3, files} = memoryIPFS();
+  files.set(snapshotKey('rtdb', first), Buffer.from('data'));
+  const head = s3.headObject;
+  s3.headObject = () => ({promise: async () => ({Metadata: {}})});
+  await assert.rejects(publishIPFS(s3), /Filebase CID/);
+  assert.equal(files.size, 1);
+  s3.headObject = head;
+  await publishIPFS(s3);
+  assert.ok(files.has('index.html'));
+  assert.ok(files.has('index.json'));
+});
+
+test('a failed source aborts both providers without publishing partial data', async () => {
+  const {ipfsProvider} = require('./ipfs');
+  const r2 = memoryS3();
+  const {s3, files} = memoryIPFS();
+  const errors = [];
+  async function* broken() {
+    yield 'first chunk';
+    throw new Error('source failed');
+  }
+  await backupDatabase([r2Provider(r2), ipfsProvider(s3)], 'firestore', first,
+      () => ({source: broken()}), (provider, service, error) => errors.push([provider, error.message]));
+  assert.deepEqual(errors.sort(), [['IPFS', 'source failed'], ['R2', 'source failed']]);
+  assert.equal(files.size, 0);
+  assert.equal(r2.data[buckets.firestore].size, 0);
 });

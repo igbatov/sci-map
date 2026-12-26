@@ -1,8 +1,9 @@
-# Firebase backups on Cloudflare R2
+# Firebase backups on Cloudflare R2 and Filebase IPFS
 
 The production function `backupToR2` checks for changes every ten minutes
-by default on `sci-map-1982`. Staging and the emulator do not register the R2
-job or its change tracker.
+by default on `sci-map-1982`. It sends the same compressed database exports to
+R2 and IPFS. Only R2 receives Storage manifests and files. Staging and the
+emulator do not register the job or its change tracker.
 
 | Service | R2 bucket | Snapshot | Retention |
 | --- | --- | --- | --- |
@@ -12,7 +13,9 @@ job or its change tracker.
 
 **Public access** — Anyone can discover and download every indexed snapshot,
 including user data protected by Firebase rules and Storage metadata such as
-download tokens. The URLs use the public R2 hosts in the [project README](../../README.md#public-backup).
+download tokens. The [project README](../../README.md#public-backup)
+lists the public R2 hosts. Anyone with an [IPFS content ID](https://filebase.com/docs/ipfs/concepts/what-is-an-ipfs-cid)
+can retrieve its data. Removing a pin cannot erase copies held by others.
 Keep write access and all credentials private. Check what is in the databases before deploying.
 
 ## Change detection
@@ -44,9 +47,12 @@ Trigger mode depends on [Firestore event delivery](https://firebase.google.com/d
 Retries are enabled. Duplicate events or reverted writes can create extra
 snapshots. Monitor tracker failures. After an import or a suspected missed
 event, delete only the marker document and run the job to establish a new
-baseline. The IPFS job can change `backup_ipfs_cid_list` even with no user edits.
+baseline.
 
-Each completed database object stores its comparison value in R2 metadata.
+Each completed database object stores its comparison value in S3 metadata.
+The job checks each provider independently and shares the Firebase export
+when both need a snapshot. A provider that missed a write can catch up on
+the next check without duplicating the successful upload.
 The first check, a change of method, or an older snapshot without this metadata
 creates a baseline. Old archives remain restorable. An unchanged check still
 performs retention and refreshes the indexes so it can repair an interrupted
@@ -59,7 +65,7 @@ download of the latest snapshot, date filtering in UTC and older downloads.
 For Storage, each download is a manifest with a public URL for every file.
 The public bucket root does not list files. Use the explicit `/index.html` path.
 
-Each service publishes `index.json` and `index.html` after its own successful
+Each R2 bucket publishes `index.json` and `index.html` after its own successful
 upload and any retention cleanup. The first run includes existing snapshots.
 The JSON object contains `version`, `service`, `updatedAt` and a newest-first
 `snapshots` array. Each entry includes the UTC `id`, `service`, `key`, `url`,
@@ -73,9 +79,34 @@ If publishing an index fails, the job reports the failure and the next successfu
 run rebuilds it from R2. Cloudflare [rate limits public development URLs](https://developers.cloudflare.com/r2/buckets/public-buckets/#public-development-url).
 For heavy use, configure custom domains and update `publicUrls`.
 
+## IPFS catalog
+
+[Open the IPFS catalog](https://pub-c6344c8891544d64a45c3766885f1534.r2.dev/ipfs.html).
+After publishing the catalog, the scheduler updates `ipfs.html` in the R2
+Realtime Database bucket to redirect visitors to the latest IPFS content ID.
+
+The Filebase IPFS bucket `scimap-backup` has one `index.json` and one `index.html`
+for both databases. Find their current gateway URLs in the `IPFS backup complete`
+log entry for `service=indexes` under `json` and `html`. You can also look up
+[the CID for either key in Filebase](https://filebase.com/docs/ipfs/pinning/listing-files).
+A saved CID refers to that version of the index.
+
+The JSON lists the newest snapshots first. Each row identifies its database
+with `service` and includes a `cid` and gateway `url`. The HTML embeds the list
+so opening the page by CID works without a directory. The local CLI continues
+to list and restore from R2.
+
+After applying the size budget to each database, the job removes the oldest
+remaining snapshots across both databases until the bucket fits `maxFiles.ipfs`.
+The default of 490 leaves 488 snapshot slots in a clean bucket. Legacy files
+and unrelated objects count toward the limit and are never deleted by the job.
+Keep enough room for the two indexes, the latest snapshot of each database
+and new uploads before cleanup. If the limit cannot accommodate the latest
+snapshots, cleanup fails and preserves them.
+
 ## Enable the schedule
 
-1. Create or confirm the three buckets and their public hosts. If a hostname
+1. Create or confirm the three R2 buckets and their public hosts. If a hostname
    changes, update `publicUrls` in [r2.js](../../functions/backup/r2.js).
    Keep lifecycle expiration off for `snapshots/v1/` and `objects/v1/`.
 2. Create [R2 S3 credentials](https://developers.cloudflare.com/r2/api/tokens/)
@@ -84,19 +115,28 @@ For heavy use, configure custom domains and update `publicUrls`.
    access to all three Firebase services and permission to create, update and
    delete the Firestore lock `_backupLocks/backupToR2`. Both the scheduler
    and the change tracker need write access to `_backupLocks/firestoreChanges`.
-3. From the repository root with Node 22 and the Firebase CLI, install the
-   Functions dependencies, supply the Cloudflare account ID and S3 keys at the
-   prompts, then deploy the tracker before the scheduler.
+3. Confirm `scimap-backup` is an IPFS bucket on Filebase. Its S3 keys need
+   list, read, write and delete access. Reuse the existing Filebase secrets
+   if already configured. The GitHub token is no longer used.
+4. From the repository root with Node 22 and the Firebase CLI, set any missing
+   secrets and deploy the tracker before the scheduler.
 
 ```sh
 npm ci --prefix functions
 firebase functions:secrets:set R2_ACCOUNT_ID --project sci-map-1982
 firebase functions:secrets:set R2_ACCESS_KEY_ID --project sci-map-1982
 firebase functions:secrets:set R2_SECRET_ACCESS_KEY --project sci-map-1982
+firebase functions:secrets:set FILEBASE_IPFS_KEY --project sci-map-1982
+firebase functions:secrets:set FILEBASE_IPFS_SECRET --project sci-map-1982
 firebase deploy --only functions:trackFirestoreBackupChanges --project sci-map-1982
 firebase deploy --only functions:backupToR2 --project sci-map-1982
 firebase functions:log --only backupToR2 --project sci-map-1982
 ```
+
+When migrating, retire the old `everyHalfHourCrontab` schedule and
+`onCommandBackupIpfs` trigger in each project where they were deployed.
+The targeted deployments above leave those functions in place. Existing
+`db/` files and Firestore CID records remain untouched.
 
 Check the logs after two ticks. Each service reports completion or failure
 separately. With no file changes the second Storage result should have

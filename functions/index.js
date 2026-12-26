@@ -24,7 +24,6 @@ const { GetOnCommandSendDigest } = require('./cmd_send_digest');
 const {GetOnNodeContentChange, GetOnNodeContentIDChange} = require("./change_content");
 const {GetOnImageChange} = require("./change_image");
 const {GetOnCommandRestore} = require("./cmd_restore");
-const {GetOnCommandBackupIpfs} = require("./cmd_backup_ipfs");
 const {GetOnAiCheckRequest} = require("./ai_check");
 const {GetOnNodeRatingChange} = require("./node_rating");
 
@@ -54,7 +53,6 @@ exports.onNodeRatingChange = GetOnNodeRatingChange(database)
 // and listening for these changes to start the corresponding actions on backend
 exports.onCommandRemove = GetOnCommandRemove(firestore, database)
 exports.onCommandRestore = GetOnCommandRestore(firestore, database)
-exports.onCommandBackupIpfs = GetOnCommandBackupIpfs(firestore, database, isProd, isEmulator)
 exports.onCommandSendDigest = GetOnCommandSendDigest(database, firestore, auth, isProd)
 
 if (isProd && !isEmulator) {
@@ -69,24 +67,16 @@ if (isProd && !isEmulator) {
     if (config.firestore === 'trigger') return recordChange(firestore, event.document)
   })
   exports.backupToR2 = functions.runWith({
-    secrets: ['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
+    secrets: [
+      'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY',
+      'FILEBASE_IPFS_KEY', 'FILEBASE_IPFS_SECRET',
+    ],
     maxInstances: 1,
     memory: '2GB',
     timeoutSeconds,
   }).pubsub.schedule(`every ${config.frequencyMinutes} minutes`).timeZone('UTC')
     .onRun(() => backup(admin.app(), process.env.GCLOUD_PROJECT, functions.logger))
 }
-
-// [START everyHalfHourCrontab]
-exports.everyHalfHourCrontab = functions.pubsub.schedule('*/30 * * * *')
-  .timeZone('UTC')
-  .onRun(async (context) => {
-    functions.logger.info('started everyHalfHourCrontab');
-    await database.ref('cmd/backup_ipfs').set('1')
-    await database.ref('cmd/backup_ipfs').set('')
-    return null;
-  });
-// [END everyHalfHourCrontab]
 
 // [START dailyCrontab]
 exports.dailyCrontab = functions.pubsub.schedule('0 16 * * *')

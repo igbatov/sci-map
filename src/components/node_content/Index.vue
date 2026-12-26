@@ -414,10 +414,10 @@ $$`)}
           and data is
           <a
             target="_blank"
-            href="https://github.com/igbatov/scimap-backup-list/blob/main/backup-list.json"
+            href="https://pub-c6344c8891544d64a45c3766885f1534.r2.dev/index.html"
             >publicly available</a
           >
-          on <b>decentralized storage</b> in JSON format
+          as compressed JSON
         </div>
       </div>
     </div>

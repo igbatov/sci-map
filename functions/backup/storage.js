@@ -3,7 +3,7 @@ const {Transform} = require('node:stream');
 const {pipeline} = require('node:stream/promises');
 const {buffer} = require('node:stream/consumers');
 const {readObject} = require('./reader');
-const {buckets, publicUrls, objects, snapshotKey, snapshots, upload, publishIndexes} = require('./r2');
+const {buckets, publicUrls, objects, snapshotKey, snapshots, upload, publishCatalog} = require('./r2');
 
 const Bucket = buckets.storage;
 const blobPrefix = 'objects/v1/';
@@ -79,7 +79,7 @@ async function saveStorage(s3, bucket, id) {
     Bucket, Key: snapshotKey('storage', id, bytes),
     ContentType: 'application/json', Body: JSON.stringify(manifest),
   }).promise();
-  await publishIndexes(s3, 'storage', await snapshots(s3, 'storage'));
+  await publishCatalog(s3, 'storage', await snapshots(s3, 'storage'));
   return {files: entries.length, uploaded: missing.length, bytes};
 }
 

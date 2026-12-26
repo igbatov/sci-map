@@ -1,6 +1,8 @@
-const {connectR2, backupIfChanged} = require('./r2');
+const {connectR2, r2Provider, publishIPFSLink} = require('./r2');
+const {connectIPFS, ipfsProvider, publishIPFS} = require('./ipfs');
+const {backupDatabase} = require('./database');
 const {firebaseRequest} = require('./firebase');
-const {prepareRealtime, prepareFirestore} = require('./strategies');
+const {getRealtimeMeta, getFirestoreMeta} = require('./strategies');
 const config = require('./config');
 const {saveStorage} = require('./storage');
 const {withBackupLock} = require('./lock');
@@ -9,32 +11,59 @@ function backup(app, project, logger) {
   return withBackupLock(app.firestore(), logger, () => runBackup(app, project, logger));
 }
 
-async function runBackup(app, project, logger) {
-  const s3 = connectR2();
+async function runBackup(app, project, logger, r2 = connectR2, ipfs = connectIPFS) {
   const id = new Date().toISOString();
   const request = firebaseRequest(app.options.credential);
-  const tasks = {
-    rtdb: () => backupIfChanged(s3, 'rtdb', id, previous =>
-      prepareRealtime(request, app.options.databaseURL, config.rtdb, previous)),
-    firestore: () => backupIfChanged(s3, 'firestore', id, previous =>
-      prepareFirestore(request, project, app.firestore(), id, config.firestore, previous)),
-    storage: () => saveStorage(s3, app.storage().bucket(), id),
-  };
-
-  // Let independent backups finish even when one service is unavailable.
-  const results = await Promise.allSettled(Object.entries(tasks).map(async ([service, run]) => {
-    const stats = await run();
-    logger.info(stats.skipped ? 'R2 backup unchanged' : 'R2 backup complete', {service, id, ...stats});
-  }));
   const failed = [];
-  results.forEach((result, index) => {
-    if (result.status === 'rejected') {
-      const service = Object.keys(tasks)[index];
-      failed.push(service);
-      logger.error('R2 backup failed', {service, id, error: result.reason.message});
+  function report(provider, service, error, stats) {
+    if (error) {
+      failed.push(provider + '/' + service);
+      logger.error(provider + ' backup failed', {service, id, error: error.message});
+    } else {
+      logger.info(provider + (stats.skipped ? ' backup unchanged' : ' backup complete'), {service, id, ...stats});
     }
-  });
-  if (failed.length) throw new Error('R2 backup failed for ' + failed.join(', '));
+  }
+
+  function connect(name, factory) {
+    try {
+      return factory();
+    } catch (error) {
+      report(name, 'connection', error);
+    }
+  }
+
+  async function run(provider, service, task) {
+    try {
+      const stats = await task();
+      if (stats) report(provider, service, null, stats);
+      return stats;
+    } catch (error) {
+      report(provider, service, error);
+    }
+  }
+
+  const cloudflare = connect('R2', r2);
+  const filebase = connect('IPFS', ipfs);
+  const providers = [];
+  if (cloudflare) providers.push(r2Provider(cloudflare));
+  if (filebase) providers.push(ipfsProvider(filebase));
+
+  const metadata = {
+    rtdb: () => getRealtimeMeta(request, app.options.databaseURL, config.rtdb),
+    firestore: () => getFirestoreMeta(request, project, app.firestore(), id, config.firestore),
+  };
+  const databases = Promise.all(Object.entries(metadata).map(([service, getCurrentSnapshot]) =>
+    run('Firebase', service, () => backupDatabase(providers, service, id, getCurrentSnapshot, report))));
+
+  await Promise.all([
+    databases,
+    cloudflare && run('R2', 'storage', () => saveStorage(cloudflare, app.storage().bucket(), id)),
+    filebase && databases.then(async () => {
+      const links = await run('IPFS', 'indexes', () => publishIPFS(filebase));
+      if (links && cloudflare) await run('R2', 'ipfs-link', () => publishIPFSLink(cloudflare, links));
+    }),
+  ]);
+  if (failed.length) throw new Error('Backup failed for ' + failed.join(', '));
 }
 
-module.exports = {backup};
+module.exports = {backup, runBackup};

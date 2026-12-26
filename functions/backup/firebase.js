@@ -1,4 +1,8 @@
-// Keep admin SDK credentials and requests scoped to the chosen Firebase app.
+/**
+ * Creates an authenticated HTTP request function for Firebase REST APIs.
+ * @param credential
+ * @returns {function(*, {}=): Promise<Response>}
+ */
 function firebaseRequest(credential) {
   let token;
   let refreshAt = 0;

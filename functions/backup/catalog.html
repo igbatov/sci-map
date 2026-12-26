@@ -45,8 +45,8 @@
 <h1>{{title}} backups</h1>
 <p>{{description}}</p>
 <section>
-  <a class="primary" href="{{latest}}" download>{{action}}</a>
-  <a href="index.json">JSON index</a>
+  {{downloads}}
+  <a href="{{json}}">JSON index</a>
 </section>
 <header>
   <span id="status" role="status">Loading snapshots…</span>
@@ -67,6 +67,7 @@
   const body = document.querySelector('tbody');
   const pageSize = 25;
   const formatter = new Intl.NumberFormat('en', {maximumFractionDigits: 2});
+  const embedded = {{inline}};
   let snapshots = [];
   let start = 0;
 
@@ -91,18 +92,20 @@
       bytes.textContent = size(item.bytes);
       bytes.title = item.bytes + ' bytes';
       const link = document.createElement('a');
-      link.href = './' + item.key;
+      link.href = embedded ? item.url : './' + item.key;
       link.download = '';
-      link.textContent = item.service === 'storage' ? 'Manifest' : 'Download';
+      link.textContent = embedded ? (item.service === 'rtdb' ? 'RTDB' : 'Firestore') :
+        item.service === 'storage' ? 'Manifest' : 'Download';
       link.setAttribute('aria-label', link.textContent + ' ' + item.id);
       row.insertCell().append(link);
     }
   }
 
-  fetch('index.json', {cache: 'no-cache'}).then(response => {
+  const load = embedded ? Promise.resolve(embedded) : fetch('index.json', {cache: 'no-cache'}).then(response => {
     if (!response.ok) throw new Error();
     return response.json();
-  }).then(index => {
+  });
+  load.then(index => {
     snapshots = index.snapshots;
     date.onchange = () => { start = 0; render(); };
     newer.onclick = () => { start -= pageSize; render(); };
