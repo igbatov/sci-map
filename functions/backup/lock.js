@@ -2,7 +2,7 @@ const {randomUUID} = require('node:crypto');
 
 const lockPath = '_backupLocks/backupToR2';
 const timeoutSeconds = 540;
-// Outlive a timed-out invocation, but allow recovery before the next 10-minute tick.
+// Outlive a timed-out invocation, even if the configured interval is shorter.
 const leaseMs = (timeoutSeconds + 30) * 1000;
 
 async function withBackupLock(firestore, logger, run) {

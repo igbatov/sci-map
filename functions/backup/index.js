@@ -1,6 +1,7 @@
-const {connectR2, saveDatabase} = require('./r2');
-const {firebaseRequest, realtimeExport} = require('./firebase');
-const {firestoreExport} = require('./firestore');
+const {connectR2, backupIfChanged} = require('./r2');
+const {firebaseRequest} = require('./firebase');
+const {prepareRealtime, prepareFirestore} = require('./strategies');
+const config = require('./config');
 const {saveStorage} = require('./storage');
 const {withBackupLock} = require('./lock');
 
@@ -13,15 +14,17 @@ async function runBackup(app, project, logger) {
   const id = new Date().toISOString();
   const request = firebaseRequest(app.options.credential);
   const tasks = {
-    rtdb: async () => saveDatabase(s3, 'rtdb', id, await realtimeExport(request, app.options.databaseURL)),
-    firestore: () => saveDatabase(s3, 'firestore', id, firestoreExport(request, project, id)),
+    rtdb: () => backupIfChanged(s3, 'rtdb', id, previous =>
+      prepareRealtime(request, app.options.databaseURL, config.rtdb, previous)),
+    firestore: () => backupIfChanged(s3, 'firestore', id, previous =>
+      prepareFirestore(request, project, app.firestore(), id, config.firestore, previous)),
     storage: () => saveStorage(s3, app.storage().bucket(), id),
   };
 
   // Let independent backups finish even when one service is unavailable.
   const results = await Promise.allSettled(Object.entries(tasks).map(async ([service, run]) => {
     const stats = await run();
-    logger.info('R2 backup complete', {service, id, ...stats});
+    logger.info(stats.skipped ? 'R2 backup unchanged' : 'R2 backup complete', {service, id, ...stats});
   }));
   const failed = [];
   results.forEach((result, index) => {

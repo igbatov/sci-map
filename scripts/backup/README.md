@@ -1,19 +1,56 @@
 # Firebase backups on Cloudflare R2
 
-The production function `backupToR2` runs every ten minutes in UTC on
-`sci-map-1982`. Staging and
-the emulator do not register this R2 job.
+The production function `backupToR2` checks for changes every ten minutes
+by default on `sci-map-1982`. Staging and the emulator do not register the R2
+job or its change tracker.
 
 | Service | R2 bucket | Snapshot | Retention |
 | --- | --- | --- | --- |
-| Realtime Database | `sci-map-rtdb` | Gzipped root JSON including priorities | 10 GB |
-| Default Firestore database | `sci-map-firestore` | Gzipped newline-delimited JSON with typed REST fields, including subcollections | 10 GB |
+| Realtime Database | `sci-map-rtdb` | Gzipped root JSON including priorities | 3 GB by default |
+| Default Firestore database | `sci-map-firestore` | Gzipped newline-delimited JSON with typed REST fields, including subcollections | 3 GB by default |
 | Default Storage bucket | `sci-map-storage` | JSON manifest linking every file in that snapshot | All manifests and versions |
 
 **Public access** — Anyone can discover and download every indexed snapshot,
 including user data protected by Firebase rules and Storage metadata such as
 download tokens. The URLs use the public R2 hosts in the [project README](../../README.md#public-backup).
 Keep write access and all credentials private. Check what is in the databases before deploying.
+
+## Change detection
+
+Edit [config.js](../../functions/backup/config.js) and redeploy both functions.
+The [configuration table](../../README.md#backup-strategy) lists the available
+settings. The lock and the Storage manifest schedule apply to every method.
+
+- **RTDB `sha256` (default)** downloads the root once, including priorities.
+  The checksum ignores object key order. The original export is uploaded only
+  on change. This still incurs download traffic on every check.
+- **RTDB `etag`** requests a silent root read with `X-Firebase-ETag: true`.
+  When the tag differs or is missing, the job fetches the full export and
+  compares its own tag again. Missing tags on the full export cause a backup.
+- **Firestore `trigger` (default)** uses the second-generation
+  `trackFirestoreBackupChanges` function to update `_backupLocks/firestoreChanges`
+  on each application document write, including deletes and nested writes.
+  The scheduler reads the marker before exporting at that read time. It stores
+  the captured token with the completed snapshot. A later write remains visible
+  at the next check. Quiet runs avoid scanning application documents.
+  The lock and marker are excluded from tracking, export and restore.
+- **Firestore `sha256`** scans all documents once per check. It hashes document
+  paths and typed fields in stable order, excluding the changing archive header.
+  It reuses up to 128 MiB of compressed data. If the archive exceeds that size,
+  a changed run streams the export again at the same read time. The tracker
+  returns without updating the marker in this mode.
+
+Trigger mode depends on [Firestore event delivery](https://firebase.google.com/docs/functions/firestore-events).
+Retries are enabled. Duplicate events or reverted writes can create extra
+snapshots. Monitor tracker failures. After an import or a suspected missed
+event, delete only the marker document and run the job to establish a new
+baseline. The IPFS job can change `backup_ipfs_cid_list` even with no user edits.
+
+Each completed database object stores its comparison value in R2 metadata.
+The first check, a change of method, or an older snapshot without this metadata
+creates a baseline. Old archives remain restorable. An unchanged check still
+performs retention and refreshes the indexes so it can repair an interrupted
+publication. A failed export does not advance the comparison value.
 
 ## Browse and download
 
@@ -45,16 +82,18 @@ For heavy use, configure custom domains and update `publicUrls`.
    scoped to these buckets with Object Read & Write. The job needs to list,
    upload and delete objects. The Firebase runtime service account needs read
    access to all three Firebase services and permission to create, update and
-   delete the Firestore document `_backupLocks/backupToR2`.
+   delete the Firestore lock `_backupLocks/backupToR2`. Both the scheduler
+   and the change tracker need write access to `_backupLocks/firestoreChanges`.
 3. From the repository root with Node 22 and the Firebase CLI, install the
    Functions dependencies, supply the Cloudflare account ID and S3 keys at the
-   prompts, then deploy just the new function.
+   prompts, then deploy the tracker before the scheduler.
 
 ```sh
 npm ci --prefix functions
 firebase functions:secrets:set R2_ACCOUNT_ID --project sci-map-1982
 firebase functions:secrets:set R2_ACCESS_KEY_ID --project sci-map-1982
 firebase functions:secrets:set R2_SECRET_ACCESS_KEY --project sci-map-1982
+firebase deploy --only functions:trackFirestoreBackupChanges --project sci-map-1982
 firebase deploy --only functions:backupToR2 --project sci-map-1982
 firebase functions:log --only backupToR2 --project sci-map-1982
 ```
@@ -127,10 +166,12 @@ Append `--apply` to execute the selected restore.
 
 ## Format and limits
 
-Each database has its own 10,000,000,000-byte budget. After a successful
-upload the job removes the oldest snapshots under `snapshots/v1/` until
+Each database has its own budget of 3,000,000,000 bytes by default. After a
+successful check the job removes the oldest snapshots under `snapshots/v1/` until
 the compressed total fits. An individual snapshot over the budget fails
-before publication and leaves previous snapshots intact.
+before publication and leaves previous snapshots intact. If a lowered budget
+cannot fit the newest existing snapshot, the job reports the error and
+preserves it. Storage has no retention limit.
 
 Storage lists object metadata and existing R2 keys. The source bucket, path
 and generation identify an immutable version under `objects/v1/`. The function
@@ -140,8 +181,9 @@ download. Manifests contain both public URLs and stable R2 keys. A failed run
 can reuse files it uploaded before failure. Deleting a shared object can break
 multiple older snapshots.
 
-Budget for 144 full database reads per day, including
-[Firestore document reads](https://firebase.google.com/docs/firestore/pricing).
+At the default frequency there are 144 scheduled checks per day. Budget for
+[Firestore document reads](https://firebase.google.com/docs/firestore/pricing)
+according to the comparison method above.
 Firestore uses [recursive listing at a fixed read time](https://firebase.google.com/docs/firestore/reference/rest/v1/projects.databases.documents/list).
 The single RTDB root export and restore must fit the
 [256 MB REST limits](https://firebase.google.com/docs/database/usage/limits).

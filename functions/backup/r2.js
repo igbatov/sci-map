@@ -3,6 +3,7 @@ const {pipeline} = require('node:stream/promises');
 const {createGzip} = require('node:zlib');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
+const config = require('./config');
 
 const buckets = {
   rtdb: 'sci-map-rtdb',
@@ -14,7 +15,7 @@ const publicUrls = {
   firestore: 'https://pub-ed72dc28c46444568d9290231d4f19d7.r2.dev/',
   storage: 'https://pub-31cc1095893340749dd923fb234b237b.r2.dev/',
 };
-const limit = 3_000_000_000;
+const limit = config.bucketSizeGB * 1e9;
 const prefix = 'snapshots/v1/';
 
 function connectR2(env = process.env) {
@@ -59,9 +60,11 @@ async function snapshots(s3, service) {
   return result.sort((a, b) => b.id.localeCompare(a.id));
 }
 
-async function prune(s3, service) {
+async function prune(s3, service, existing) {
   if (service !== 'firestore' && service !== 'rtdb') throw new Error('Only database snapshots expire');
-  const list = await snapshots(s3, service);
+  const list = existing || await snapshots(s3, service);
+  // If the budget was lowered, never delete the only usable backup.
+  if (list[0]?.bytes > limit) throw new Error(`${service} latest snapshot exceeds ${config.bucketSizeGB} GB`);
   let bytes = list.reduce((total, item) => total + item.bytes, 0);
   while (bytes > limit) {
     const item = list.pop();
@@ -111,23 +114,48 @@ async function upload(s3, params, ...streams) {
   }
 }
 
-async function saveDatabase(s3, service, id, source) {
+async function saveDatabase(s3, service, id, source, {comparison, compressed = false} = {}) {
   let bytes = 0;
   const meter = new Transform({
     transform(chunk, encoding, done) {
       bytes += chunk.length;
-      if (bytes > limit) return done(new Error(`${service} snapshot alone exceeds 10 GB`));
+      if (bytes > limit) return done(new Error(`${service} snapshot alone exceeds ${config.bucketSizeGB} GB`));
       done(null, chunk);
     },
   });
   await upload(s3, {
     Bucket: buckets[service], Key: snapshotKey(service, id), ContentType: 'application/gzip',
-  }, source, createGzip(), meter);
+    Metadata: comparison ? {comparison} : {},
+  }, source, ...(compressed ? [] : [createGzip()]), meter);
   const retained = await prune(s3, service);
   await publishIndexes(s3, service, retained);
   return {bytes};
 }
 
+// Keep the comparison value on the completed object. An aborted upload cannot
+// advance it, and losing the newest snapshot naturally falls back to the prior one.
+async function backupIfChanged(s3, service, id, prepare) {
+  const list = await snapshots(s3, service);
+  const latest = list[0];
+  let previous;
+  if (latest) {
+    try {
+      const head = await s3.headObject({Bucket: buckets[service], Key: latest.key}).promise();
+      previous = head.Metadata?.comparison;
+    } catch (error) {
+      if (error.statusCode !== 404) throw error;
+    }
+  }
+  const candidate = await prepare(previous);
+  if (candidate) return saveDatabase(s3, service, id, candidate.source, candidate);
+
+  // Repair a previously interrupted prune or index publication even on quiet runs.
+  const retained = await prune(s3, service, list);
+  await publishIndexes(s3, service, retained);
+  return {skipped: true, snapshotId: latest.id};
+}
+
 module.exports = {
   buckets, publicUrls, connectR2, objects, snapshotKey, snapshots, upload, saveDatabase, prune, publishIndexes,
+  backupIfChanged,
 };

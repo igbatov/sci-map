@@ -318,7 +318,37 @@ https://firebase.google.com/docs/hosting/github-integration
 
 ## Backups
 The [R2 backup and restore guide](scripts/backup/README.md) covers the production
-10-minute schedule, R2 credentials, retention and local restore commands.
+schedule, R2 credentials, retention and local restore commands.
+
+### Backup strategy
+
+Edit [functions/backup/config.js](functions/backup/config.js) to configure the
+production R2 job. Each database is checked independently.
+
+| Setting | Default | Options and behavior |
+| --- | --- | --- |
+| `rtdb` | `'sha256'` | `'sha256'` downloads the root and compares its contents. `'etag'` checks Firebase's ETag first to avoid downloading unchanged data. |
+| `firestore` | `'trigger'` | `'trigger'` checks a change marker and skips quiet scans. `'sha256'` reads all documents each time and compares their contents. |
+| `frequencyMinutes` | `10` | Positive whole minutes between scheduled checks for all three services. |
+| `bucketSizeGB` | `3` | Maximum total compressed snapshot size in **each** database bucket, in decimal GB. Oldest snapshots expire first. |
+
+Storage keeps every manifest and file version. A database check that finds no
+change keeps the existing snapshot and download link. Switching comparison
+methods creates a fresh baseline on the next successful check.
+
+**Deploy both functions** for the initial setup and after config changes.
+Deploy the change tracker first so Firestore writes are tracked before the
+scheduler starts using the marker.
+
+```sh
+firebase deploy --only functions:trackFirestoreBackupChanges --project sci-map-1982
+firebase deploy --only functions:backupToR2 --project sci-map-1982
+```
+
+Trigger mode covers creates, updates and deletes, including subcollections.
+It can save a snapshot after a write is reverted. Delayed events can move a
+change to the next run. Choose SHA-256 for an independent check on every run.
+See [comparison costs and recovery](scripts/backup/README.md#change-detection).
 
 ### Public backup
 
@@ -337,15 +367,16 @@ fields normally restricted by Firebase rules and Storage download tokens.
 
 ### Run an R2 backup manually
 
-Once `backupToR2` is deployed, you can start an extra backup of Realtime Database,
-Firestore and Storage without changing the 10-minute schedule. Storage still
+Once `backupToR2` is deployed, you can start an extra check of Realtime Database,
+Firestore and Storage without changing the schedule. Storage still
 copies only new or changed files and creates a complete snapshot manifest.
 
 1. Open [Cloud Scheduler for sci-map-1982](https://console.cloud.google.com/cloudscheduler?project=sci-map-1982).
 2. Select `firebase-schedule-backupToR2-us-central1` and click **Force run**.
 3. Check the [Firebase Functions logs](https://console.firebase.google.com/project/sci-map-1982/functions/logs)
-   for `backupToR2`. Look for an `R2 backup complete` entry for each of
-   `rtdb`, `firestore` and `storage` with the same snapshot ID.
+   for `backupToR2`. Look for `R2 backup complete` or `R2 backup unchanged`
+   for each service with the same run ID. An unchanged database logs its
+   existing `snapshotId`. Force run applies the same comparison methods.
 
 If another backup holds the lock when the function starts, it logs
 `Backup already running, skipping` and exits without creating a snapshot.

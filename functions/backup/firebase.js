@@ -9,7 +9,7 @@ function firebaseRequest(credential) {
     }
     const response = await fetch(url, {
       ...options, redirect: 'error',
-      headers: {Authorization: 'Bearer ' + token.access_token, 'Content-Type': 'application/json'},
+      headers: {...options.headers, Authorization: 'Bearer ' + token.access_token, 'Content-Type': 'application/json'},
     });
     if (!response.ok) {
       throw new Error(`Firebase ${options.method || 'GET'} ${url.split('?')[0]} failed (${response.status})`);

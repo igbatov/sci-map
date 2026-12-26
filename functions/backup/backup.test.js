@@ -3,7 +3,11 @@ const assert = require('node:assert/strict');
 const {Readable, Writable} = require('node:stream');
 const {buffer} = require('node:stream/consumers');
 const {gunzipSync} = require('node:zlib');
-const {buckets, publicUrls, snapshots, snapshotKey, prune, saveDatabase} = require('./r2');
+const {buckets, publicUrls, snapshots, snapshotKey, prune, saveDatabase, backupIfChanged} = require('./r2');
+const {prepareRealtime, prepareFirestore} = require('./strategies');
+const {recordChange, markerPath} = require('./changes');
+const {lockPath} = require('./lock');
+const config = require('./config');
 const {listSnapshots, readObject} = require('./reader');
 const {saveStorage, restoreStorage} = require('./storage');
 const {firestoreExport, restoreFirestore} = require('./firestore');
@@ -16,6 +20,7 @@ const third = '2026-01-01T00:20:00.000Z';
 function memoryR2() {
   const data = Object.fromEntries(Object.values(buckets).map((bucket) => [bucket, new Map()]));
   const writes = [];
+  const metadata = new Map();
   return {
     data, writes,
     listObjectsV2: ({Bucket, Prefix, ContinuationToken = 0}) => ({
@@ -32,8 +37,12 @@ function memoryR2() {
       writes.push(params);
       data[params.Bucket].set(params.Key, Buffer.from(params.Body));
     }}),
-    upload: ({Bucket, Key, Body}) => ({
-      promise: async () => data[Bucket].set(Key, await buffer(Body)),
+    headObject: ({Bucket, Key}) => ({promise: async () => ({Metadata: metadata.get(Bucket + Key)})}),
+    upload: ({Bucket, Key, Body, Metadata}) => ({
+      promise: async () => {
+        data[Bucket].set(Key, await buffer(Body));
+        metadata.set(Bucket + Key, Metadata);
+      },
       abort: () => {},
     }),
     getObject: ({Bucket, Key}) => ({
@@ -105,12 +114,16 @@ test('retention is per database, paginated, newest first and scoped to snapshot 
   const s3 = memoryR2();
   for (const service of ['firestore', 'rtdb']) {
     const data = s3.data[buckets[service]];
-    data.set(snapshotKey(service, third), {length: 6_000_000_000});
+    const budget = config.bucketSizeGB * 1e9;
+    data.set(snapshotKey(service, third), {length: budget - 1});
     data.set(snapshotKey(service, first), {length: 1});
-    data.set(snapshotKey(service, second), {length: 4_000_000_000});
+    data.set(snapshotKey(service, second), {length: 1});
     data.set('snapshots/v1/unrelated.json.gz', {length: 10_000_000_000});
     await prune(s3, service);
     assert.deepEqual((await snapshots(s3, service)).map((item) => item.id), [third, second]);
+    assert.equal(data.size, 3);
+    data.set(snapshotKey(service, third), {length: budget + 1});
+    await assert.rejects(prune(s3, service), /exceeds/);
     assert.equal(data.size, 3);
   }
   await assert.rejects(prune(s3, 'storage'));
@@ -314,4 +327,148 @@ test('Firestore replacement deletes extras only after successful writes', async 
   }, 'target', snapshot(), true), /write failed/);
   assert.equal(calls.length, 1);
   assert.ok(calls[0].endsWith(':commit'));
+});
+
+test('RTDB SHA-256 ignores key order, preserves priority and large numbers, and handles missing archives', async () => {
+  const s3 = memoryR2();
+  const url = 'https://demo.firebaseio.com';
+  let value = '{"a":{".value":1,".priority":2},"b":9007199254740992}';
+  const run = id => backupIfChanged(s3, 'rtdb', id, previous =>
+    prepareRealtime(async () => new Response(value), url, 'sha256', previous));
+  await run(first);
+  const data = s3.data[buckets.rtdb];
+  assert.equal(gunzipSync(data.get(snapshotKey('rtdb', first))).toString(), value);
+  value = '{"b":9007199254740992,"a":{".priority":2,".value":1}}';
+  assert.deepEqual(await run(second), {skipped: true, snapshotId: first});
+  assert.equal((await snapshots(s3, 'rtdb')).length, 1);
+  value = value.replace('9007199254740992', '9007199254740993');
+  assert.ok((await run(second)).bytes);
+  value = value.replace('priority":2', 'priority":3');
+  assert.ok((await run(third)).bytes);
+  data.delete(snapshotKey('rtdb', third));
+  assert.ok((await run(third)).bytes);
+});
+
+test('RTDB ETag checks silent responses and records the tag from the actual export', async () => {
+  const s3 = memoryR2();
+  const base = 'https://demo.firebaseio.com';
+  let silent = 'a';
+  let full = 'a';
+  let downloads = 0;
+  const request = async (url, options) => {
+    assert.equal(options.headers['X-Firebase-ETag'], 'true');
+    if (url.endsWith('print=silent')) {
+      return new Response(null, {status: 204, headers: {etag: silent}});
+    }
+    downloads++;
+    return new Response('null', {headers: full ? {etag: full} : {}});
+  };
+  const run = id => backupIfChanged(s3, 'rtdb', id, previous =>
+    prepareRealtime(request, base, 'etag', previous));
+  await run(first);
+  assert.ok((await run(second)).skipped);
+  assert.equal(downloads, 1);
+  silent = 'b';
+  full = 'c';
+  await run(second);
+  silent = 'c';
+  assert.ok((await run(third)).skipped);
+  assert.equal(downloads, 2);
+  silent = 'd';
+  assert.ok((await run(third)).skipped); // reverted before the export
+  full = undefined;
+  assert.ok((await run(third)).bytes);
+  assert.equal(downloads, 4);
+});
+
+test('Firestore SHA-256 skips unchanged content, ignores header and field order, and detects deletion', async () => {
+  const s3 = memoryR2();
+  let fields = {x: {integerValue: '1'}, y: {booleanValue: false}};
+  const times = [];
+  const request = async (url, options) => {
+    if (options) return Response.json({collectionIds: ['parent']});
+    times.push(new URL(url).searchParams.get('readTime'));
+    const name = 'projects/demo/databases/(default)/documents/parent/a/child/b';
+    return Response.json({documents: fields ? [{name, fields}] : []});
+  };
+  const run = (id, max) => backupIfChanged(s3, 'firestore', id, previous =>
+    prepareFirestore(request, 'demo', null, id, 'sha256', previous, max));
+  await run(first);
+  assert.deepEqual(times, [first]);
+  const data = s3.data[buckets.firestore];
+  assert.match(gunzipSync(data.get(snapshotKey('firestore', first))).toString(), /child\/b/);
+  fields = {y: {booleanValue: false}, x: {integerValue: '1'}};
+  assert.ok((await run(second)).skipped);
+  assert.ok((await run(second, 1)).skipped);
+  fields.x.integerValue = '2';
+  assert.ok((await run(second)).bytes);
+  assert.deepEqual(times, [first, second, second, second]);
+  fields = null;
+  assert.ok((await run(third, 1)).bytes);
+  assert.deepEqual(times.slice(-2), [third, third]);
+  const empty = gunzipSync(data.get(snapshotKey('firestore', third))).toString();
+  assert.equal(JSON.parse(empty).readTime, third);
+});
+
+test('trigger ignores internal writes, skips quiet scans and preserves changes arriving mid-export', async () => {
+  const s3 = memoryR2();
+  let marker;
+  const db = {doc(path) {
+    assert.equal(path, markerPath);
+    return {
+      set: async value => { marker = value; },
+      get: async () => ({
+        exists: !!marker, get: key => marker[key],
+        readTime: {seconds: 1767225600, nanoseconds: 123456000},
+      }),
+    };
+  }};
+  let scans = 0;
+  let race = false;
+  const request = async (url, options) => {
+    if (options) {
+      scans++;
+      assert.equal(JSON.parse(options.body).readTime, '2026-01-01T00:00:00.123456Z');
+      if (race) await recordChange(db, 'parent/doc/children/change');
+      return Response.json({collectionIds: ['_backupLocks']});
+    }
+    return Response.json({documents: [markerPath, lockPath].map(path => ({
+      name: 'projects/demo/databases/(default)/documents/' + path,
+    }))});
+  };
+  const run = id => backupIfChanged(s3, 'firestore', id, previous =>
+    prepareFirestore(request, 'demo', db, id, 'trigger', previous));
+  await run(first);
+  await recordChange(db, lockPath);
+  await recordChange(db, markerPath);
+  assert.ok((await run(second)).skipped);
+  assert.equal(scans, 1);
+  await recordChange(db, 'collection/document');
+  race = true;
+  await run(second);
+  race = false;
+  await run(third);
+  assert.equal(scans, 3);
+  const data = s3.data[buckets.firestore];
+  assert.doesNotMatch(gunzipSync(data.get(snapshotKey('firestore', third))).toString(), /_backupLocks/);
+  assert.ok((await run(third)).skipped);
+});
+
+test('failed exports retry and an interrupted index publication is repaired on a skip', async () => {
+  const s3 = memoryR2();
+  const url = 'https://demo.firebaseio.com';
+  let body = '{"a":1}';
+  const run = id => backupIfChanged(s3, 'rtdb', id, previous =>
+    prepareRealtime(async () => new Response(body), url, 'sha256', previous));
+  await run(first);
+  body = '{';
+  await assert.rejects(run(second), SyntaxError);
+  body = 'null';
+  const put = s3.putObject;
+  s3.putObject = () => ({promise: async () => { throw new Error('index failed'); }});
+  await assert.rejects(run(second), /index failed/);
+  s3.putObject = put;
+  assert.ok((await run(third)).skipped);
+  assert.equal(JSON.parse(s3.data[buckets.rtdb].get('index.json')).snapshots[0].id, second);
+  assert.equal((await snapshots(s3, 'rtdb')).length, 2);
 });

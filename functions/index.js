@@ -59,13 +59,21 @@ exports.onCommandSendDigest = GetOnCommandSendDigest(database, firestore, auth, 
 
 if (isProd && !isEmulator) {
   const {backup} = require('./backup')
+  const {onDocumentWritten} = require('firebase-functions/v2/firestore')
+  const config = require('./backup/config')
+  const {recordChange} = require('./backup/changes')
   const {timeoutSeconds} = require('./backup/lock')
+  exports.trackFirestoreBackupChanges = onDocumentWritten({
+    document: '{collection}/{path=**}', retry: true,
+  }, event => {
+    if (config.firestore === 'trigger') return recordChange(firestore, event.document)
+  })
   exports.backupToR2 = functions.runWith({
     secrets: ['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'],
     maxInstances: 1,
     memory: '2GB',
     timeoutSeconds,
-  }).pubsub.schedule('*/10 * * * *').timeZone('UTC')
+  }).pubsub.schedule(`every ${config.frequencyMinutes} minutes`).timeZone('UTC')
     .onRun(() => backup(admin.app(), process.env.GCLOUD_PROJECT, functions.logger))
 }
 
