@@ -81,7 +81,14 @@ async function publishIPFS(s3) {
     description: 'Realtime Database exports use compressed JSON. Firestore exports use compressed NDJSON.',
     navigation: '',
   });
-  await putIndex(s3, Bucket, 'index.html', 'text/html; charset=utf-8', html);
+  try {
+    await putIndex(s3, Bucket, 'index.html', 'text/html; charset=utf-8', html);
+  } catch (error) {
+    // Filebase's free plan accepts the archives and JSON but rejects HTML.
+    // Leave other upload failures visible so they can be investigated.
+    if (!/HTML uploads are not available on free plans/i.test(error.message)) throw error;
+    return {json, fallbackPage: html};
+  }
   return {html: gateway + await readCid(s3, 'index.html'), json};
 }
 

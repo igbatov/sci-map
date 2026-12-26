@@ -1,4 +1,4 @@
-const {connectR2, r2Provider, publishIPFSLink} = require('./r2');
+const {connectR2, r2Provider, publishIPFSCatalog} = require('./r2');
 const {connectIPFS, ipfsProvider, publishIPFS} = require('./ipfs');
 const {backupDatabase} = require('./database');
 const {firebaseRequest} = require('./firebase');
@@ -58,10 +58,11 @@ async function runBackup(app, project, logger, r2 = connectR2, ipfs = connectIPF
   await Promise.all([
     databases,
     cloudflare && run('R2', 'storage', () => saveStorage(cloudflare, app.storage().bucket(), id)),
-    filebase && databases.then(async () => {
-      const links = await run('IPFS', 'indexes', () => publishIPFS(filebase));
-      if (links && cloudflare) await run('R2', 'ipfs-link', () => publishIPFSLink(cloudflare, links));
-    }),
+    filebase && databases.then(() => run('IPFS', 'indexes', async () => {
+      const catalog = await publishIPFS(filebase);
+      if (cloudflare) await run('R2', 'ipfs-link', () => publishIPFSCatalog(cloudflare, catalog));
+      return {json: catalog.json, html: catalog.html || null};
+    })),
   ]);
   if (failed.length) throw new Error('Backup failed for ' + failed.join(', '));
 }

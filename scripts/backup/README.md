@@ -82,12 +82,15 @@ For heavy use, configure custom domains and update `publicUrls`.
 ## IPFS catalog
 
 [Open the IPFS catalog](https://pub-c6344c8891544d64a45c3766885f1534.r2.dev/ipfs.html).
-After publishing the catalog, the scheduler updates `ipfs.html` in the R2
-Realtime Database bucket to redirect visitors to the latest IPFS content ID.
+The scheduler updates `ipfs.html` in the R2 Realtime Database bucket on every
+successful check. On Filebase's free plan, R2 serves the catalog directly.
+When Filebase accepts HTML uploads, the page redirects to the latest IPFS
+content ID for `index.html`.
 
-The Filebase IPFS bucket `scimap-backup` has one `index.json` and one `index.html`
-for both databases. Find their current gateway URLs in the `IPFS backup complete`
-log entry for `service=indexes` under `json` and `html`. You can also look up
+The Filebase IPFS bucket `scimap-backup` stores both databases' snapshots
+and the shared `index.json`. Find their catalog URLs in the `IPFS backup complete`
+log entry for `service=indexes` under `json` and `html`. A null `html` means
+the HTML is hosted only on R2. You can also look up
 [the CID for either key in Filebase](https://filebase.com/docs/ipfs/pinning/listing-files).
 A saved CID refers to that version of the index.
 
@@ -98,7 +101,8 @@ to list and restore from R2.
 
 After applying the size budget to each database, the job removes the oldest
 remaining snapshots across both databases until the bucket fits `maxFiles.ipfs`.
-The default of 490 leaves 488 snapshot slots in a clean bucket. Legacy files
+The default of 490 reserves two index slots even on the free plan, leaving
+488 snapshot slots in a clean bucket. Legacy files
 and unrelated objects count toward the limit and are never deleted by the job.
 Keep enough room for the two indexes, the latest snapshot of each database
 and new uploads before cleanup. If the limit cannot accommodate the latest

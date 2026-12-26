@@ -67,14 +67,14 @@ async function publishCatalog(s3, service, list) {
 }
 
 // The README needs a stable URL even as the catalog's IPFS content ID changes.
-async function publishIPFSLink(s3, {html, json}) {
-  const page = `<!doctype html>
+async function publishIPFSCatalog(s3, {html, json, fallbackPage}) {
+  const page = fallbackPage || `<!doctype html>
 <meta charset="utf-8">
 <meta http-equiv="refresh" content="0; url=${html}">
 <title>SciMap IPFS backups</title>
 <a href="${html}">Open the IPFS catalog</a> · <a href="${json}">JSON index</a>`;
   await putIndex(s3, buckets.rtdb, 'ipfs.html', 'text/html; charset=utf-8', page);
-  return {url: publicUrls.rtdb + 'ipfs.html'};
+  return {url: publicUrls.rtdb + 'ipfs.html', redirect: !fallbackPage};
 }
 
 function r2Provider(s3) {
@@ -88,5 +88,5 @@ function r2Provider(s3) {
 
 module.exports = {
   buckets, publicUrls, connectR2, objects, snapshotKey, snapshots, upload, prune,
-  publishCatalog, publishIPFSLink, r2Provider,
+  publishCatalog, publishIPFSCatalog, r2Provider,
 };

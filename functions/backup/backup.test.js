@@ -586,6 +586,32 @@ test('one scheduled export per database feeds both providers, with Storage only 
   assert.equal(scans, 1);
   assert.equal(downloads, 2);
   assert.equal(logs.filter(log => log.skipped).length, 4);
+
+  // An unchanged run must also repair the missing R2 page on Filebase's free plan.
+  files.delete('index.html');
+  r2.data[buckets.rtdb].delete('ipfs.html');
+  const put = s3.putObject;
+  s3.putObject = params => params.Key === 'index.html' ? {promise: async () => {
+    throw new Error('HTML uploads are not available on free plans. Please upgrade your plan.');
+  }} : put(params);
+  await run();
+  const page = r2.data[buckets.rtdb].get('ipfs.html').toString();
+  assert.equal(page, html);
+  assert.ok(page.includes(published.json));
+  assert.ok(!files.has('index.html'));
+  assert.equal(files.size, 3);
+  assert.equal(logs.findLast(log => log.service === 'ipfs-link').redirect, false);
+  assert.ok(!JSON.stringify(logs).includes('<!doctype html>'));
+});
+
+test('IPFS surfaces HTML upload errors unrelated to the Filebase plan', async () => {
+  const {publishIPFS} = require('./ipfs');
+  const {s3, files} = memoryIPFS();
+  files.set(snapshotKey('rtdb', first), Buffer.from('data'));
+  const put = s3.putObject;
+  s3.putObject = params => params.Key === 'index.html' ?
+    {promise: async () => { throw new Error('Access denied'); }} : put(params);
+  await assert.rejects(publishIPFS(s3), /Access denied/);
 });
 
 test('IPFS counts both indexes and legacy files, preserves each latest and leaves R2 unlimited', async () => {
